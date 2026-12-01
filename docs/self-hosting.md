@@ -53,3 +53,12 @@ Playmio includes a headless Node.js server (`server/index.ts`) that serves your 
 npm run build
 PLAYMIO_MUSIC_DIRS=/path/to/music PLAYMIO_PASSWORD=secret npm run server
 ```
+
+## Automatic updates (GHCR + Watchtower)
+
+Publishing a GitHub Release (or running **Actions → Server image → Run workflow**) builds and pushes a multi-arch (`linux/arm64`, `linux/amd64`) image to `ghcr.io/gustmrg/playmio:latest`.
+
+The included [`docker-compose.yml`](../docker-compose.yml) runs **Watchtower** with `--label-enable --cleanup --interval 300`:
+- Only containers with `com.centurylinklabs.watchtower.enable=true` (Playmio) are checked and restarted.
+- Old images are cleaned up automatically so the Raspberry Pi SD card does not fill up.
+- Because the session signing secret is persisted in `/data/session.secret`, active phone sessions stay logged in across updates.
