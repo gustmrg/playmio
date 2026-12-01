@@ -1,8 +1,8 @@
-FROM node:24-slim AS builder
+FROM --platform=$BUILDPLATFORM node:24-slim AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --ignore-scripts
 
 COPY tsconfig*.json vite.config.ts index.html ./
 COPY public ./public
@@ -21,7 +21,10 @@ ENV NODE_ENV=production \
     PLAYMIO_STATIC_DIR=/app/dist
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+# The headless server only uses pure-JS dependencies (music-metadata); skipping
+# native postinstall scripts (e.g. webtorrent's node-datachannel) keeps ARM64
+# QEMU builds fast and immune to prebuild download failures.
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY shared ./shared
