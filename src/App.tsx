@@ -445,7 +445,7 @@ export default function App() {
     <main className="main">
       <header className="topbar window-drag" onDoubleClick={() => window.desktop?.toggleMaximize()}>
         <label className="search-box"><Search size={17} /><Input aria-label="Buscar músicas" placeholder="Buscar por música, arquivo ou pasta" value={search} onChange={(event) => setSearch(event.target.value)} />{search ? <Button variant="ghost" size="icon-xs" aria-label="Limpar busca" onClick={() => setSearch("")}><X size={14} /></Button> : null}</label>
-        {appMode !== "remote" ? <div className="topbar-actions">{window.desktop ? <Button variant="outline" disabled={busy || !loaded} onClick={() => setYoutubeOpen(true)}><Youtube size={16} />YouTube</Button> : null}<Button variant="outline" disabled={busy || !loaded} onClick={() => void importLocal("files")}><FileAudio size={16} />Abrir arquivos</Button><Button disabled={busy || !loaded} onClick={() => void importLocal("folder")}><FolderPlus size={16} />Adicionar pasta</Button></div> : null}
+        {appMode !== "remote" ? <div className="topbar-actions">{window.desktop ? <Button variant="outline" disabled={busy || !loaded} onClick={() => setYoutubeOpen(true)}><Youtube size={16} />YouTube</Button> : null}<Button variant="outline" disabled={busy || !loaded} onClick={() => void importLocal("files")}><FileAudio size={16} />Abrir arquivos</Button><Button disabled={busy || !loaded} onClick={() => void importLocal("folder")}><FolderPlus size={16} />Adicionar pasta</Button></div> : auth.required ? <div className="mobile-only-actions"><Button variant="ghost" size="icon-sm" aria-label="Sair" onClick={() => void handleLogout()}><LogOut size={16} /></Button></div> : null}
         {window.desktop ? <div className="window-controls"><Button variant="ghost" size="icon-xs" aria-label="Minimizar" onClick={() => window.desktop?.minimize()}><Minus /></Button><Button variant="ghost" size="icon-xs" aria-label="Maximizar" onClick={() => window.desktop?.toggleMaximize()}><Maximize2 /></Button><Button variant="ghost" size="icon-xs" aria-label="Fechar janela" onClick={() => window.desktop?.close()}><X /></Button></div> : null}
       </header>
       <section className="content" aria-busy={busy || !loaded}>
@@ -485,6 +485,19 @@ export default function App() {
     </main>
     {settingsOpen ? <SettingsDialog section={settingsSection} onSectionChange={setSettingsSection} discover={discover} onSaveDiscover={(discover) => setLibrary((value) => ({ ...value, discover }))} open={settingsOpen} onOpenChange={setSettingsOpen} saveFolder={library.saveFolder} loaded={loaded} onChooseSaveFolder={chooseSaveFolder} /> : null}
     <Player ref={playerControls} onPlayingChange={setPlaying} track={trackMap.get(selection.id)} request={selection.request} liked={likedIds.has(selection.id)} volume={volume} mode={mode} torrentStatus={(() => { const track = trackMap.get(selection.id); return track?.source === "torrent" && track.infoHash ? torrentProgress.get(track.infoHash) : undefined })()} onVolume={(value) => setLibrary((previous) => ({ ...previous, volume: value }))} onMode={setMode} onLike={() => toggleLike(selection.id)} onNext={next} onPrevious={() => { if (queue.length) play(queue[(queue.indexOf(selection.id) - 1 + queue.length) % queue.length]) }} onQueue={() => setQueueOpen(true)} onStarted={started} onError={notify} onSave={() => void saveCurrentTorrentTrack()} />
+    <nav className="mobile-nav" aria-label="Navegação móvel">
+      {([
+        { id: "library", label: "Biblioteca", icon: LibraryIcon },
+        { id: "albums", label: "Álbuns", icon: Disc3 },
+        { id: "playlists", label: "Playlists", icon: ListMusic },
+        { id: "liked", label: "Favoritos", icon: Heart },
+      ] as const).map(({ id, label, icon: Icon }) => (
+        <button key={id} type="button" className={`mobile-nav-item ${view === id ? "active" : ""}`} aria-current={view === id ? "page" : undefined} onClick={() => navigate(id)}>
+          <Icon size={20} />
+          <span>{label}</span>
+        </button>
+      ))}
+    </nav>
     <QueueSheet
       open={queueOpen}
       onOpenChange={setQueueOpen}
