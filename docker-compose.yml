@@ -1,0 +1,28 @@
+services:
+  playmio:
+    image: ghcr.io/gustmrg/playmio:latest
+    container_name: playmio
+    restart: unless-stopped
+    # Bind only to loopback; expose over HTTPS with `tailscale serve 3847`.
+    ports:
+      - "127.0.0.1:3847:3847"
+    environment:
+      PLAYMIO_PASSWORD: "${PLAYMIO_PASSWORD:-}"
+      PLAYMIO_MUSIC_DIRS: "/music"
+      PLAYMIO_DATA_DIR: "/data"
+    volumes:
+      - "${PLAYMIO_MUSIC_PATH:-./music}:/music:ro"
+      - "${PLAYMIO_DATA_PATH:-./data}:/data"
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+
+  # Automatically pulls newer `ghcr.io/gustmrg/playmio:latest` images every
+  # 5 minutes. `--label-enable` ensures Watchtower only touches Playmio and
+  # never restarts unrelated containers on your Raspberry Pi.
+  watchtower:
+    image: containrrr/watchtower:latest
+    container_name: playmio-watchtower
+    restart: unless-stopped
+    command: --label-enable --cleanup --interval 300
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

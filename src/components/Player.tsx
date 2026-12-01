@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react"
-import { Download, Heart, ListMusic, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react"
+import { ChevronDown, Download, Heart, ListMusic, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react"
 import { coverUrl, errorMessage, formatTime, trackArtist, type Track } from "@/library"
+import { trackMediaUrl } from "@/api"
 import { Button } from "@/components/ui/button"
 import { Cover } from "@/components/Cover"
 import { YT_DLP_UPDATE_HINT } from "../../shared/messages"
@@ -8,8 +9,9 @@ import { YT_DLP_UPDATE_HINT } from "../../shared/messages"
 export type PlayMode = "order" | "repeat" | "one" | "shuffle"
 const modes: PlayMode[] = ["order", "repeat", "one", "shuffle"]
 const labels = { order: "Em ordem", repeat: "Repetir fila", one: "Repetir música", shuffle: "Aleatório" }
-// A live that drops is reopened this many times before giving up.
+// A live or remote mobile stream that drops is reopened this many times before giving up.
 const LIVE_RETRIES = 3
+const REMOTE_RETRIES = 3
 
 export type PlayerControls = { toggle: () => void }
 
@@ -33,8 +35,12 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
   // process through ffmpeg at playmio://live/<id>.
   const [live, setLive] = useState(false)
   const [connecting, setConnecting] = useState(false)
+  const [nowPlayingOpen, setNowPlayingOpen] = useState(false)
   const retries = useRef(0)
   const retryTimer = useRef<number | undefined>(undefined)
+  const resumeAt = useRef<number | null>(null)
+  const remoteRetries = useRef(0)
+  const remoteRetryTimer = useRef<number | undefined>(undefined)
   // Remember the last non-zero volume so unmuting restores it.
   const lastVolume = useRef(volume > 0 ? volume : 0.7)
   if (volume > 0) lastVolume.current = volume
@@ -46,7 +52,8 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
   const [reload, setReload] = useState(0)
   const isYouTube = track?.source === "youtube"
   const isTorrent = track?.source === "torrent"
-  const source = track && !isYouTube ? track.url ?? `playmio://track/${track.id}` : undefined
+  const source = track ? trackMediaUrl(track) : undefined
+  const isRemoteStream = Boolean(!window.desktop && !isYouTube && !isTorrent && source?.startsWith("./media/"))
   const trackId = track?.id
   const subtitle = isTorrent
     ? buffering ? "Buscando na rede…" : `Torrent · ${Math.round((torrentStatus?.progress ?? 0) * 100)}% · ${torrentStatus?.peers ?? 0} par(es)`
@@ -92,6 +99,22 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     retryTimer.current = window.setTimeout(() => openLive(trackId), 1000 * retries.current)
   }
 
+  const retryRemoteStream = () => {
+    const element = audio.current
+    if (!element || !source || remoteRetries.current >= REMOTE_RETRIES) return false
+    const position = Number.isFinite(element.currentTime) && element.currentTime > 0 ? element.currentTime : 0
+    resumeAt.current = position
+    remoteRetries.current++
+    setBuffering(true)
+    window.clearTimeout(remoteRetryTimer.current)
+    remoteRetryTimer.current = window.setTimeout(() => {
+      element.src = source
+      element.load()
+      void element.play().catch(() => { /* failures arrive as error events */ })
+    }, 1000 * remoteRetries.current)
+    return true
+  }
+
   const play = () => {
     const element = audio.current
     if (!element) return
@@ -123,8 +146,11 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     setLive(false)
     setConnecting(false)
     retries.current = 0
+    remoteRetries.current = 0
+    resumeAt.current = null
     window.clearTimeout(retryTimer.current)
-    if (!trackId) { element.pause(); element.removeAttribute("src"); element.load(); return }
+    window.clearTimeout(remoteRetryTimer.current)
+    if (!trackId) { setNowPlayingOpen(false); element.pause(); element.removeAttribute("src"); element.load(); return }
     let active = true
     const start = (src: string) => {
       element.src = src
@@ -153,7 +179,12 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
         onError(errorMessage(error, `Não foi possível obter o áudio deste vídeo do YouTube. Ele pode estar indisponível ou o yt-dlp não está instalado. ${YT_DLP_UPDATE_HINT}`))
       })
     } else if (source) start(source)
-    return () => { active = false; window.clearTimeout(retryTimer.current); element.pause() }
+    return () => {
+      active = false
+      window.clearTimeout(retryTimer.current)
+      window.clearTimeout(remoteRetryTimer.current)
+      element.pause()
+    }
     // openLive only touches refs and state setters, so it is not a dependency.
   }, [trackId, source, isYouTube, request, reload, onError])
 
@@ -200,10 +231,41 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
       element.currentTime = target
       setProgress(target)
     })
+    safeSet("seekbackward", (details) => {
+      const element = audio.current
+      if (!element || actionsRef.current.live || !actionsRef.current.duration) return
+      const target = Math.max(0, element.currentTime - (details.seekOffset ?? 10))
+      element.currentTime = target
+      setProgress(target)
+    })
+    safeSet("seekforward", (details) => {
+      const element = audio.current
+      if (!element || actionsRef.current.live || !actionsRef.current.duration) return
+      const target = Math.min(actionsRef.current.duration, element.currentTime + (details.seekOffset ?? 10))
+      element.currentTime = target
+      setProgress(target)
+    })
+    safeSet("stop", () => {
+      actionsRef.current.pause()
+      if (audio.current && !actionsRef.current.live) { audio.current.currentTime = 0; setProgress(0) }
+    })
     return () => {
-      for (const action of ["play", "pause", "previoustrack", "nexttrack", "seekto"] as const) safeSet(action, null)
+      for (const action of ["play", "pause", "previoustrack", "nexttrack", "seekto", "seekbackward", "seekforward", "stop"] as const) safeSet(action, null)
     }
   }, [])
+
+  // Keep OS lock-screen progress bar in sync on Android/iOS/desktop.
+  useEffect(() => {
+    if (!("mediaSession" in navigator) || typeof navigator.mediaSession.setPositionState !== "function") return
+    if (!track || live || !duration || !Number.isFinite(duration)) return
+    try {
+      navigator.mediaSession.setPositionState({
+        duration,
+        playbackRate: audio.current?.playbackRate || 1,
+        position: Math.max(0, Math.min(progress, duration)),
+      })
+    } catch { /* ignore unsupported state transitions */ }
+  }, [track, live, duration, progress])
 
   // In-app playback shortcuts: Space (play/pause), Left/Right (±5s), M (mute).
   useEffect(() => {
@@ -234,9 +296,8 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [])
 
-  // Torrent streams stall while missing pieces download; waiting/playing
-  // bracket those gaps so the UI can say what is happening.
-  useEffect(() => { if (!isTorrent) setBuffering(false) }, [isTorrent, trackId])
+  // Torrent and remote mobile streams may buffer on slow connections.
+  useEffect(() => { if (!isTorrent && !isRemoteStream) setBuffering(false) }, [isTorrent, isRemoteStream, trackId])
 
   // A live has no total duration. Its timeline grows with the audio received
   // in this connection, rather than treating Infinity as a fixed duration.
@@ -248,15 +309,23 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     setBufferedEnd(Number.isFinite(end) ? end : 0)
   }
 
-  const status = connecting ? "Conectando à transmissão…" : resolving ? "Buscando áudio…" : subtitle
+  const status = connecting ? "Conectando à transmissão…" : resolving ? "Buscando áudio…" : (isRemoteStream && buffering) ? "Reconectando…" : subtitle
+  const seekTo = (time: number) => { if (audio.current) audio.current.currentTime = time; setProgress(time) }
 
-  return <footer className="player-bar" aria-label="Player de música">
+  return <>
+  <footer className="player-bar" aria-label="Player de música">
     <audio ref={audio} preload="metadata"
+      onLoadedMetadata={(event) => {
+        if (resumeAt.current !== null && Number.isFinite(event.currentTarget.duration)) {
+          event.currentTarget.currentTime = Math.min(resumeAt.current, event.currentTarget.duration)
+          resumeAt.current = null
+        }
+      }}
       onPlay={() => { setPlaying(true); if (track) onStarted(track.id) }}
       onPause={() => setPlaying(false)}
-      onWaiting={() => { if (isTorrent) setBuffering(true) }}
-      onStalled={() => { if (isTorrent) setBuffering(true) }}
-      onPlaying={() => { setBuffering(false); if (live) { setConnecting(false); retries.current = 0 } }}
+      onWaiting={() => { if (isTorrent || isRemoteStream) setBuffering(true) }}
+      onStalled={() => { if (isTorrent || isRemoteStream) setBuffering(true) }}
+      onPlaying={() => { setBuffering(false); remoteRetries.current = 0; if (live) { setConnecting(false); retries.current = 0 } }}
       onCanPlay={() => setBuffering(false)}
       onEmptied={() => { setProgress(0); setBufferedEnd(0) }}
       onProgress={(event) => updateLiveBuffer(event.currentTarget)}
@@ -265,9 +334,10 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
       onError={(event) => {
         // A paused live has no src on purpose; only a live that was playing reconnects.
         if (live) { if (event.currentTarget.getAttribute("src")) reconnectLive(); return }
+        if (isRemoteStream && retryRemoteStream()) return
         setPlaying(false); setBuffering(false)
         if (track && isYouTube) failedStream.current = track.id
-        if (track) onError(isYouTube ? `Não foi possível reproduzir “${track.title}”. Toque de novo para buscar o áudio outra vez. ${YT_DLP_UPDATE_HINT}` : isTorrent ? `Não foi possível reproduzir “${track.title}” pelo torrent. Ele pode estar sem seeds; pare os torrents e tente outro resultado.` : `Não foi possível abrir “${track.title}”. O arquivo pode ter sido movido ou usar um formato não compatível.`)
+        if (track) onError(isYouTube ? `Não foi possível reproduzir “${track.title}”. Toque de novo para buscar o áudio outra vez. ${YT_DLP_UPDATE_HINT}` : isTorrent ? `Não foi possível reproduzir “${track.title}” pelo torrent. Ele pode estar sem seeds; pare os torrents e tente outro resultado.` : isRemoteStream ? `Conexão perdida ao reproduzir “${track.title}”. Verifique o sinal e toque em reproduzir para continuar.` : `Não foi possível abrir “${track.title}”. O arquivo pode ter sido movido ou usar um formato não compatível.`)
       }}
       onEnded={() => {
         // A live never ends on its own: reconnect instead of moving on.
@@ -276,8 +346,10 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
       }}
     />
     <div className="player-track">
-      <Cover cover={track?.cover} />
-      <div className="truncate"><strong>{track?.title ?? "Nenhuma música selecionada"}</strong><span>{track ? status : "Abra arquivos ou adicione uma pasta"}</span></div>
+      <button type="button" className="player-track-trigger" disabled={!track} aria-label="Expandir player" onClick={() => { if (track) setNowPlayingOpen(true) }}>
+        <Cover cover={track?.cover} />
+        <div className="truncate"><strong>{track?.title ?? "Nenhuma música selecionada"}</strong><span>{track ? status : "Abra arquivos ou adicione uma pasta"}</span></div>
+      </button>
       <Button variant="ghost" size="icon" disabled={!track} aria-label={liked ? "Remover dos favoritos" : "Favoritar música"} aria-pressed={liked} className={liked ? "accent" : ""} onClick={onLike}><Heart fill={liked ? "currentColor" : "none"} /></Button>
       {isTorrent && onSave ? <Button variant="ghost" size="icon" aria-label="Salvar na biblioteca" title="Salvar na biblioteca" onClick={onSave}><Download /></Button> : null}
     </div>
@@ -297,8 +369,39 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
           </div>
           <span className="live-badge" title="Transmissão ao vivo">Ao vivo</span>
         </div>
-        : <div className="seek"><span>{formatTime(progress)}</span><input type="range" min={0} max={duration || 1} step={0.1} value={Math.min(progress, duration || 1)} disabled={!track || !duration || resolving} aria-label="Posição da música" onChange={(event) => { const time = Number(event.target.value); if (audio.current) audio.current.currentTime = time; setProgress(time) }} /><span>{formatTime(duration)}</span></div>}
+        : <div className="seek"><span>{formatTime(progress)}</span><input type="range" min={0} max={duration || 1} step={0.1} value={Math.min(progress, duration || 1)} disabled={!track || !duration || resolving} aria-label="Posição da música" onChange={(event) => seekTo(Number(event.target.value))} /><span>{formatTime(duration)}</span></div>}
     </div>
     <div className="player-right"><Button variant="ghost" size="icon-xs" aria-label={volume === 0 ? "Ativar som" : "Silenciar"} aria-pressed={volume === 0} title={volume === 0 ? "Ativar som (M)" : "Silenciar (M)"} onClick={toggleMute}>{volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}</Button><input type="range" min={0} max={1} step={0.01} value={volume} aria-label="Volume" onChange={(event) => onVolume(Number(event.target.value))} /><Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={onQueue}><ListMusic /></Button></div>
   </footer>
+  {nowPlayingOpen && track ? (
+    <div className="now-playing-overlay" role="dialog" aria-modal="true" aria-label="Tocando agora">
+      <div className="now-playing-header">
+        <Button variant="ghost" size="icon" aria-label="Fechar player" onClick={() => setNowPlayingOpen(false)}><ChevronDown size={24} /></Button>
+        <span>TOCANDO AGORA</span>
+        <Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={() => { setNowPlayingOpen(false); onQueue() }}><ListMusic size={22} /></Button>
+      </div>
+      <div className="now-playing-cover"><Cover cover={track.cover} size="large" /></div>
+      <div className="now-playing-meta">
+        <div className="truncate">
+          <h2>{track.title}</h2>
+          <p>{status}</p>
+        </div>
+        <Button variant="ghost" size="icon" aria-label={liked ? "Remover dos favoritos" : "Favoritar música"} aria-pressed={liked} className={liked ? "accent" : ""} onClick={onLike}><Heart size={24} fill={liked ? "currentColor" : "none"} /></Button>
+      </div>
+      {!live ? (
+        <div className="now-playing-seek">
+          <input type="range" min={0} max={duration || 1} step={0.1} value={Math.min(progress, duration || 1)} disabled={!duration || resolving} aria-label="Posição da música" onChange={(event) => seekTo(Number(event.target.value))} />
+          <div className="now-playing-times"><span>{formatTime(progress)}</span><span>{formatTime(duration)}</span></div>
+        </div>
+      ) : null}
+      <div className="now-playing-controls">
+        <Button variant="ghost" size="icon" aria-label={`Modo: ${labels[mode]}`} className={mode !== "order" ? "accent" : ""} onClick={() => onMode(modes[(modes.indexOf(mode) + 1) % modes.length])}>{mode === "shuffle" ? <Shuffle size={22} /> : mode === "one" ? <Repeat1 size={22} /> : <Repeat size={22} />}</Button>
+        <Button variant="ghost" size="icon" aria-label="Música anterior" onClick={onPrevious}><SkipBack size={28} /></Button>
+        <Button size="icon" className="play-button now-playing-play" aria-label={playing || connecting ? "Pausar" : "Reproduzir"} disabled={resolving} onClick={() => { if (playing || connecting) pause(); else play() }}>{playing || connecting ? <Pause size={28} fill="currentColor" /> : <Play size={28} fill="currentColor" />}</Button>
+        <Button variant="ghost" size="icon" aria-label="Próxima música" onClick={() => onNext()}><SkipForward size={28} /></Button>
+        <Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={() => { setNowPlayingOpen(false); onQueue() }}><ListMusic size={22} /></Button>
+      </div>
+    </div>
+  ) : null}
+  </>
 }

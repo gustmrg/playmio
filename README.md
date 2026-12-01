@@ -88,8 +88,9 @@ npm run dev
 | --- | --- |
 | `npm run dev` | Start Vite and Electron with main-process rebuilds and restarts |
 | `npm run dev:web` | Start the limited browser preview at `http://127.0.0.1:5173` |
-| `npm run typecheck` | Type-check renderer, main process, preload, and the IPC contract |
-| `npm test` | Run main-process tests (`electron/*.test.ts`) directly with Node |
+| `npm run server` | Start the headless HTTP server for self-hosted streaming |
+| `npm run typecheck` | Type-check renderer, main process, preload, server, and the IPC contract |
+| `npm test` | Run main-process and server tests directly with Node |
 | `npm run build` | Build renderer (`dist/`) and Electron bundles (`dist-electron/`) |
 | `npm run dist` | Package platform installers into `release/` |
 
@@ -106,6 +107,7 @@ See [Development](docs/development.md) for the project layout and security model
 ## Documentation
 
 - [Installation](docs/installation.md) — downloads, unsigned app warnings, updates, YouTube, and indexer setup
+- [Self-hosting](docs/self-hosting.md) — headless server on Raspberry Pi with Docker and Tailscale
 - [Usage](docs/usage.md) — library, albums, playlists, Discover, YouTube, and current limits
 - [Development](docs/development.md) — scripts, project layout, and security model
 - [Releases](docs/releasing.md) — how versions are tagged and published

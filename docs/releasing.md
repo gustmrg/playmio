@@ -18,6 +18,8 @@ Releases are produced by the [Desktop release](../.github/workflows/release.yml)
 
 If any step fails before the `release` job, nothing is committed or tagged.
 
+Once the GitHub Release is published, the [Server image](../.github/workflows/server-image.yml) workflow automatically builds and pushes the multi-arch (`linux/arm64`, `linux/amd64`) headless server Docker image to `ghcr.io/<owner>/playmio` (`:v<version>` and `:latest`). Raspberry Pi deployments running Watchtower pick up `:latest` automatically; see [Self-hosting](self-hosting.md#automatic-updates-ghcr--watchtower).
+
 ## Protecting main
 
 The `release` job pushes the version commit and the tag directly to `main` with the `GITHUB_TOKEN`. If `main` has a ruleset that requires pull requests, that push is rejected. In that case, create a deploy key with write access, add it as a bypass actor of the ruleset, store the private key in the `RELEASE_DEPLOY_KEY` secret, and pass `ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}` to the `actions/checkout` step of the `release` job.

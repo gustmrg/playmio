@@ -1,0 +1,19 @@
+{
+  "name": "Playmio",
+  "short_name": "Playmio",
+  "description": "Reprodutor de música para sua biblioteca pessoal.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#131316",
+  "theme_color": "#131316",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
