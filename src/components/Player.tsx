@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react"
 import { Download, Heart, ListMusic, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react"
 import { coverUrl, errorMessage, formatTime, trackArtist, type Track } from "@/library"
+import { trackMediaUrl } from "@/api"
 import { Button } from "@/components/ui/button"
 import { Cover } from "@/components/Cover"
 import { YT_DLP_UPDATE_HINT } from "../../shared/messages"
@@ -46,7 +47,7 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
   const [reload, setReload] = useState(0)
   const isYouTube = track?.source === "youtube"
   const isTorrent = track?.source === "torrent"
-  const source = track && !isYouTube ? track.url ?? `playmio://track/${track.id}` : undefined
+  const source = track ? trackMediaUrl(track) : undefined
   const trackId = track?.id
   const subtitle = isTorrent
     ? buffering ? "Buscando na rede…" : `Torrent · ${Math.round((torrentStatus?.progress ?? 0) * 100)}% · ${torrentStatus?.peers ?? 0} par(es)`

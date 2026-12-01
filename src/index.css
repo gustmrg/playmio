@@ -320,3 +320,12 @@ h1 { margin: 0; font-size: 32px; line-height: 1.2; letter-spacing: -1px; font-we
 .settings-footer { display: flex; justify-content: flex-end; margin-top: 24px; }
 @media (hover: none) { .track-cover-overlay { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .track-cover-overlay { transition: none; } }
+
+.login-screen { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--bg); }
+.login-card { width: min(360px, 100%); display: grid; gap: 14px; padding: 28px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); }
+.login-brand { display: flex; align-items: center; gap: 10px; }
+.login-brand h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.login-subtitle { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
+.login-field { display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); }
+.login-field input { border: 0; background: transparent; box-shadow: none; padding-left: 0; }
+.login-error { margin: 0; font-size: 13px; color: #f87171; }
