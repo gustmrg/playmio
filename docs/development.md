@@ -6,8 +6,9 @@ Use Node.js 22.18 or later and npm: the main-process tests are TypeScript run di
 npm install
 npm run dev          # Vite + Electron; the main process rebuilds and restarts on change
 npm run dev:web      # web preview at http://127.0.0.1:5173
-npm run typecheck    # renderer, main process, preload, and the IPC contract
-npm test             # main-process tests (electron/*.test.ts)
+npm run server       # headless HTTP server for local/remote streaming
+npm run typecheck    # renderer, main process, preload, server, and IPC contract
+npm test             # Node tests (electron/*.test.ts and server/*.test.ts)
 npm run build        # interface into dist/, main process and preload into dist-electron/
 npm run dist         # packaging into release/
 ```
@@ -38,6 +39,11 @@ electron/
   audio.ts           audio streaming with byte-range support
   webtorrent.d.ts    types for the parts of webtorrent the app uses
   *.test.ts          tests, run directly by Node
+server/
+  index.ts           headless server entrypoint for Raspberry Pi / Docker
+  http.ts            HTTP API, SSE events, media streaming, and static serving
+  auth.ts            optional password login with signed HttpOnly session cookies
+  *.test.ts          headless server tests, run directly by Node
 shared/
   types.ts           data shared by the main process and the interface
   ipc.ts             the IPC contract and the window.desktop API

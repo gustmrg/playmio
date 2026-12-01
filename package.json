@@ -12,12 +12,13 @@
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://127.0.0.1:5173 && node scripts/build-electron.mjs --watch\"",
     "dev:web": "vite",
+    "server": "node server/index.ts",
     "build": "tsc -b && vite build && node scripts/build-electron.mjs",
     "preview": "vite preview",
     "start": "npm run dev",
     "dist": "npm run build && electron-builder",
     "typecheck": "tsc -b --pretty false",
-    "test": "node --test \"electron/*.test.ts\""
+    "test": "node --test \"electron/*.test.ts\" \"server/*.test.ts\""
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
