@@ -1,8 +1,10 @@
 import type { Library, Preferences, TagEdit, Track } from "../shared/types"
 import { AUDIO_ACCEPT, AUDIO_EXTENSION_PATTERN } from "../shared/audio"
+import { coverMediaUrl } from "./api"
 
-export type { TrackTags, Track, TagEdit, Playlist, DiscoverProvider, DiscoverConnection, DiscoverSettings, Preferences, Library, ImportResult, DiscoverResult, TorrentFile, TorrentExpansion, PreparedTorrentTrack, SaveProgress, TorrentProgress, SaveStarted, TorrentSaved } from "../shared/types"
+export type { TrackTags, Track, TagEdit, Playlist, DiscoverProvider, DiscoverConnection, DiscoverSettings, Preferences, Library, ImportResult, DiscoverResult, TorrentFile, TorrentExpansion, PreparedTorrentTrack, SaveProgress, TorrentProgress, SaveStarted, TorrentSaved, UpdateState } from "../shared/types"
 export type Album = { key: string; title: string; artist: string; year?: number; cover?: string; trackIds: string[] }
+export const INDEXER_GUIDE_URL = "https://github.com/gustmrg/playmio/blob/main/docs/installation.md#indexer-discover"
 export const emptyLibrary: Library = { tracks: [], liked: [], recent: [], playlists: [], tagEdits: {}, volume: 0.7, viewMode: "list", discover: { provider: "torznab", url: "", apiKey: "", categories: "3000", profiles: {}, noticeAccepted: false }, saveFolder: "", watchedFolders: [] }
 // Points favorites, history, playlists, and tag edits at the new ids of
 // files that were renamed or moved inside a watched folder.
@@ -40,7 +42,7 @@ export function filterTracks(tracks: Track[], search: string) {
   const query = normalize(search.trim())
   return query ? tracks.filter((track) => normalize(`${track.title} ${track.artist ?? ""} ${track.album ?? ""} ${track.path}`).includes(query)) : tracks
 }
-export const coverUrl = (track?: { cover?: string }) => track?.cover ? `playmio://cover/${track.cover}` : undefined
+export const coverUrl = (track?: { cover?: string }) => coverMediaUrl(track)
 // YouTube tracks have no tags; their channel stands in for the artist.
 export const trackArtist = (track: Track) => track.artist || (track.source === "youtube" ? track.folder : "")
 export function applyTagEdit(track: Track, edit?: TagEdit): Track {

@@ -1,7 +1,7 @@
 {
   "name": "playmio",
   "desktopName": "playmio.desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Desktop music player for your local files, torrents from your own indexer, and YouTube.",
   "homepage": "https://github.com/gustmrg/playmio#readme",
   "author": "Gustavo Miranda",
@@ -12,18 +12,20 @@
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://127.0.0.1:5173 && node scripts/build-electron.mjs --watch\"",
     "dev:web": "vite",
+    "server": "node server/index.ts",
     "build": "tsc -b && vite build && node scripts/build-electron.mjs",
     "preview": "vite preview",
     "start": "npm run dev",
     "dist": "npm run build && electron-builder",
     "typecheck": "tsc -b --pretty false",
-    "test": "node --test \"electron/*.test.ts\""
+    "test": "node --test \"electron/*.test.ts\" \"server/*.test.ts\""
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
     "@fontsource-variable/geist": "^5.3.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "electron-updater": "6.8.11",
     "fast-xml-parser": "^5.12.1",
     "lucide-react": "^0.468.0",
     "music-metadata": "~12.2.3",
@@ -68,7 +70,10 @@
     },
     "mac": {
       "category": "public.app-category.music",
-      "target": "dmg"
+      "target": [
+        "dmg",
+        "zip"
+      ]
     },
     "win": {
       "target": "nsis"
@@ -82,6 +87,11 @@
       "category": "AudioVideo",
       "maintainer": "Gustavo Miranda",
       "synopsis": "Desktop music player for your local library, torrents, and YouTube."
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "gustmrg",
+      "repo": "playmio"
     }
   }
 }

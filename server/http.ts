@@ -1,0 +1,306 @@
+import fs from "node:fs/promises"
+import http from "node:http"
+import type { IncomingMessage, ServerResponse } from "node:http"
+import path from "node:path"
+import { Readable } from "node:stream"
+import { pipeline } from "node:stream/promises"
+import type { ReadableStream as NodeReadableStream } from "node:stream/web"
+import type { Preferences } from "../shared/types.ts"
+import type { EventChannels } from "../shared/ipc.ts"
+import { audioResponse } from "../electron/audio.ts"
+import { coverResponse } from "../electron/metadata.ts"
+import type { LocalLibrary } from "../electron/library.ts"
+import { isWithin } from "../electron/library.ts"
+import { clearSessionCookie, createSessionCookie, isAuthenticated, verifyPassword } from "./auth.ts"
+
+const MAX_LOGIN_BYTES = 16 * 1024
+const MAX_PREFERENCES_BYTES = 5 * 1024 * 1024
+
+const STATIC_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".map": "application/json; charset=utf-8",
+}
+
+const NO_CACHE_FILES = new Set(["index.html", "sw.js", "manifest.webmanifest"])
+
+export type ServerEvent = "library:tracks" | "library:moved"
+
+export type PlaymioServerOptions = {
+  library: LocalLibrary
+  coversDir: string
+  staticDir?: string
+  password?: string
+  sessionSecret?: string
+  heartbeatMs?: number
+}
+
+export type PlaymioServer = {
+  server: http.Server
+  enqueue: <T>(action: () => T | Promise<T>) => Promise<T>
+  broadcast: <E extends ServerEvent>(event: E, payload: EventChannels[E]) => void
+  close: () => Promise<void>
+}
+
+function isSecureRequest(req: IncomingMessage): boolean {
+  const forwarded = req.headers["x-forwarded-proto"]
+  if (typeof forwarded === "string") return forwarded.split(",")[0].trim().toLowerCase() === "https"
+  return Boolean((req.socket as { encrypted?: boolean }).encrypted)
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
+  const data = Buffer.from(JSON.stringify(body), "utf8")
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(data.length),
+    "Cache-Control": "no-store",
+    ...headers,
+  })
+  res.end(data)
+}
+
+async function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buffer.length
+    if (total > maxBytes) throw Object.assign(new Error("Payload too large"), { status: 413 })
+    chunks.push(buffer)
+  }
+  const text = Buffer.concat(chunks).toString("utf8")
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw Object.assign(new Error("Invalid JSON"), { status: 400 })
+  }
+}
+
+async function sendWebResponse(res: ServerResponse, response: Response, headOnly: boolean) {
+  const headers: Record<string, string> = {}
+  response.headers.forEach((value, key) => { headers[key] = value })
+  res.writeHead(response.status, headers)
+  if (headOnly || !response.body) {
+    await response.body?.cancel().catch(() => {})
+    res.end()
+    return
+  }
+  const stream = Readable.fromWeb(response.body as unknown as NodeReadableStream)
+  try {
+    await pipeline(stream, res)
+  } catch {
+    // Client aborted mid-stream (common during audio seeking).
+    stream.destroy()
+  }
+}
+
+async function serveStatic(res: ServerResponse, staticDir: string, pathname: string, headOnly: boolean) {
+  let decoded: string
+  try { decoded = decodeURIComponent(pathname) } catch { res.writeHead(400); res.end(); return }
+  const relative = decoded === "/" ? "index.html" : decoded.replace(/^\/+/, "")
+  const resolvedRoot = path.resolve(staticDir)
+  let target = path.resolve(resolvedRoot, relative)
+  if (!isWithin(resolvedRoot, target, process.platform === "win32")) {
+    res.writeHead(403)
+    res.end()
+    return
+  }
+  const sendFile = async (filePath: string) => {
+    const data = await fs.readFile(filePath)
+    const ext = path.extname(filePath).toLowerCase()
+    const base = path.basename(filePath)
+    const rel = path.relative(resolvedRoot, filePath).replace(/\\/g, "/")
+    const cacheControl = NO_CACHE_FILES.has(base)
+      ? "no-cache"
+      : rel.startsWith("assets/")
+        ? "public, max-age=31536000, immutable"
+        : "public, max-age=3600"
+    res.writeHead(200, {
+      "Content-Type": STATIC_TYPES[ext] ?? "application/octet-stream",
+      "Content-Length": String(data.length),
+      "Cache-Control": cacheControl,
+    })
+    if (headOnly) res.end()
+    else res.end(data)
+  }
+  try {
+    const stat = await fs.stat(target)
+    if (stat.isFile()) { await sendFile(target); return }
+  } catch { /* fall through to SPA fallback if appropriate */ }
+  // SPA fallback only for extensionless navigation routes, never missing assets.
+  if (!path.extname(relative)) {
+    target = path.join(resolvedRoot, "index.html")
+    try { await sendFile(target); return } catch { /* not built yet */ }
+  }
+  res.writeHead(404)
+  res.end()
+}
+
+export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServer {
+  const { library, coversDir, staticDir, heartbeatMs = 25_000 } = options
+  const password = options.password?.trim() || ""
+  const sessionSecret = options.sessionSecret || ""
+  const sseClients = new Set<ServerResponse>()
+  let operations: Promise<unknown> = Promise.resolve()
+
+  const enqueue = <T>(action: () => T | Promise<T>): Promise<T> => {
+    const operation = operations.catch(() => {}).then(action)
+    operations = operation
+    return operation
+  }
+
+  const broadcast = <E extends ServerEvent>(event: E, payload: EventChannels[E]) => {
+    const message = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`
+    for (const client of sseClients) {
+      if (client.writableEnded || client.destroyed) { sseClients.delete(client); continue }
+      client.write(message)
+    }
+  }
+
+  // Keep SSE connections alive through proxies such as Tailscale Serve.
+  const heartbeat = heartbeatMs > 0
+    ? setInterval(() => {
+      for (const client of sseClients) {
+        if (client.writableEnded || client.destroyed) { sseClients.delete(client); continue }
+        client.write(": keep-alive\n\n")
+      }
+    }, heartbeatMs)
+    : undefined
+  heartbeat?.unref()
+
+  const authorized = (req: IncomingMessage) => !password || isAuthenticated(req.headers.cookie, sessionSecret)
+
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
+    const method = req.method || "GET"
+    const url = new URL(req.url || "/", "http://playmio.local")
+    const { pathname } = url
+
+    if (pathname === "/health" && (method === "GET" || method === "HEAD")) {
+      if (method === "HEAD") { res.writeHead(200); res.end(); return }
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    if (pathname === "/api/auth/status" && method === "GET") {
+      sendJson(res, 200, { required: Boolean(password), authenticated: authorized(req) })
+      return
+    }
+
+    if (pathname === "/api/auth/login" && method === "POST") {
+      if (!password) { sendJson(res, 200, { ok: true }); return }
+      const body = await readJsonBody(req, MAX_LOGIN_BYTES)
+      const candidate = body && typeof body === "object" && typeof (body as { password?: unknown }).password === "string"
+        ? (body as { password: string }).password
+        : ""
+      if (!verifyPassword(candidate, password)) {
+        sendJson(res, 401, { error: "Senha incorreta." })
+        return
+      }
+      sendJson(res, 200, { ok: true }, { "Set-Cookie": createSessionCookie(sessionSecret, isSecureRequest(req)) })
+      return
+    }
+
+    if (pathname === "/api/auth/logout" && method === "POST") {
+      sendJson(res, 200, { ok: true }, { "Set-Cookie": clearSessionCookie(isSecureRequest(req)) })
+      return
+    }
+
+    const isApi = pathname.startsWith("/api/")
+    const isMedia = pathname.startsWith("/media/")
+    if ((isApi || isMedia) && !authorized(req)) {
+      sendJson(res, 401, { error: "Autenticação necessária." })
+      return
+    }
+
+    if (pathname === "/api/library" && method === "GET") {
+      sendJson(res, 200, library.snapshot())
+      return
+    }
+
+    if (pathname === "/api/preferences" && method === "PUT") {
+      const body = await readJsonBody(req, MAX_PREFERENCES_BYTES)
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        sendJson(res, 400, { error: "Preferências inválidas." })
+        return
+      }
+      await enqueue(() => library.savePreferences(body as Preferences))
+      res.writeHead(204)
+      res.end()
+      return
+    }
+
+    if (pathname === "/api/events" && method === "GET") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+      })
+      res.write(": connected\n\n")
+      sseClients.add(res)
+      req.on("close", () => { sseClients.delete(res) })
+      return
+    }
+
+    if (pathname.startsWith("/media/track/") && (method === "GET" || method === "HEAD")) {
+      const id = pathname.slice("/media/track/".length)
+      const headers = new Headers()
+      if (typeof req.headers.range === "string") headers.set("range", req.headers.range)
+      const webReq = new Request(`http://track/${id}`, { method, headers })
+      const response = await audioResponse(webReq, library)
+      await sendWebResponse(res, response, method === "HEAD")
+      return
+    }
+
+    if (pathname.startsWith("/media/cover/") && (method === "GET" || method === "HEAD")) {
+      const name = pathname.slice("/media/cover/".length)
+      const response = await coverResponse(new URL(`http://cover/${name}`), coversDir)
+      await sendWebResponse(res, response, method === "HEAD")
+      return
+    }
+
+    if (isApi || isMedia) {
+      sendJson(res, 404, { error: "Recurso não encontrado." })
+      return
+    }
+
+    if (staticDir && (method === "GET" || method === "HEAD")) {
+      await serveStatic(res, staticDir, pathname, method === "HEAD")
+      return
+    }
+
+    res.writeHead(404)
+    res.end()
+  }
+
+  const server = http.createServer((req, res) => {
+    void handleRequest(req, res).catch((error: unknown) => {
+      if (res.headersSent) { res.end(); return }
+      const status = typeof error === "object" && error && "status" in error && typeof (error as { status: unknown }).status === "number"
+        ? (error as { status: number }).status
+        : 500
+      sendJson(res, status, { error: status === 500 ? "Erro interno do servidor." : (error as Error).message })
+    })
+  })
+
+  const close = async () => {
+    if (heartbeat) clearInterval(heartbeat)
+    for (const client of sseClients) client.end()
+    sseClients.clear()
+    await new Promise<void>((resolve) => { server.close(() => resolve()) })
+  }
+
+  return { server, enqueue, broadcast, close }
+}
