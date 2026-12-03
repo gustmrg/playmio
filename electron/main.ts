@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, protocol, safeStorage, shell } from "electron"
 import type { IpcMainEvent, IpcMainInvokeEvent } from "electron"
 import path from "node:path"
+import os from "node:os"
 import { pathToFileURL } from "node:url"
 import type { EventChannels, InvokeArgs, InvokeChannel, InvokeResult, SendChannel } from "../shared/ipc.ts"
 import type { Library, YouTubeResolved } from "../shared/types.ts"
@@ -16,6 +17,9 @@ import { LiveStreams, ffmpegAvailable, FFMPEG_MISSING } from "./live.ts"
 import { FolderWatchers } from "./folders.ts"
 import { autoUpdater, DebUpdater, PacmanUpdater, RpmUpdater } from "electron-updater"
 import { UpdateService, relaunchAfterExit, resolveAutoInstallSupport } from "./updates.ts"
+import { macToolPath } from "./tool-path.ts"
+
+if (process.platform === "darwin") process.env.PATH = macToolPath(process.env.PATH, os.homedir())
 
 // This file is bundled to dist-electron/main.cjs, next to preload.cjs.
 const isDev = !app.isPackaged
