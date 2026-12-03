@@ -1,7 +1,7 @@
 {
   "name": "playmio",
   "desktopName": "playmio.desktop",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Desktop music player for your local files, torrents from your own indexer, and YouTube.",
   "homepage": "https://github.com/gustmrg/playmio#readme",
   "author": "Gustavo Miranda",
