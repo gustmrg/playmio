@@ -148,7 +148,7 @@ async function ytDlp(arguments_: string[]) {
     return await execFileAsync("yt-dlp", ["--no-warnings", "--no-progress", "--flat-playlist", ...arguments_], { timeout: 120_000, maxBuffer: 64 * 1024 * 1024 })
   } catch (caught) {
     const error = caught as ExecError
-    if (error.code === "ENOENT") throw new Error("O yt-dlp não foi encontrado. Instale-o (por exemplo, pipx install yt-dlp ou baixe o binário) e reinicie o aplicativo.")
+    if (error.code === "ENOENT") throw new Error("O yt-dlp não foi encontrado. Instale-o (por exemplo, brew install yt-dlp, pipx install yt-dlp ou baixe o binário) e reinicie o aplicativo.")
     if (error.killed) throw new Error("A leitura dos metadados do YouTube demorou demais e foi cancelada.")
     const details = String(error.stderr || error.message || "").split(/\r?\n/).filter((line) => line.startsWith("ERROR")).join(" ").trim()
     throw new Error(details ? describeYtDlpError(details) : `Não foi possível ler os metadados deste link do YouTube. ${YT_DLP_UPDATE_HINT}`)

@@ -37,6 +37,7 @@ electron/
   torrent.ts         torrent streaming and saving with webtorrent
   live.ts            YouTube lives remuxed to AAC by ffmpeg (playmio://live/)
   audio.ts           audio streaming with byte-range support
+  tool-path.ts       macOS folders added to PATH so yt-dlp and ffmpeg are found
   webtorrent.d.ts    types for the parts of webtorrent the app uses
   *.test.ts          tests, run directly by Node
 server/

@@ -57,6 +57,8 @@ Version 0.1.0 cannot update itself; install the next version by hand from the [R
 
 Importing YouTube links requires [yt-dlp](https://github.com/yt-dlp/yt-dlp) to be installed on your system and available on the `PATH`. Livestreams also need [ffmpeg](https://ffmpeg.org) on the `PATH` (for example `sudo apt install ffmpeg` or `brew install ffmpeg`), which turns the stream into audio the player can use. The rest of the app works without either.
 
+On macOS, an app opened from Finder or the Dock does not inherit the `PATH` from your shell, so Playmio also looks in `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, and `~/.local/bin`. This covers Homebrew, MacPorts, and pipx installs.
+
 ### Keep yt-dlp up to date
 
 YouTube changes how it serves video often, and yt-dlp releases fixes within days. An outdated yt-dlp is the most common reason YouTube tracks that used to play start failing: playback may stop right away, fail to load, or report that no format is available. When a YouTube track fails, the app suggests updating yt-dlp.
