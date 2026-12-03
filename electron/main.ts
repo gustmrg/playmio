@@ -205,7 +205,7 @@ handleConcurrent("youtube:add", async (_win, text, name) => {
     if (targets.length === 1 && target.kind === "playlist") playlistTitle = result.playlistTitle
   }
   if (!videos.length) throw new Error("Os links enviados não contêm vídeos disponíveis.")
-  const finalName = playlistTitle || String(name ?? "").trim().slice(0, 120)
+  const finalName = String(name ?? "").trim().slice(0, 120) || playlistTitle
   return enqueue(() => library.addVideos(videos, finalName))
 })
 

@@ -56,22 +56,24 @@ export function YoutubeImportSheet({ open, onOpenChange, busy, onSubmit }: Props
       {open ? <form className="playlist-form" onSubmit={(event) => { event.preventDefault(); void submit() }}>
         <label>
           Nome da playlist (opcional)
-          <Input maxLength={120} value={name} onChange={(event) => setName(event.target.value)} placeholder="Usado quando o envio tem vários vídeos" />
+          <Input maxLength={120} value={name} onChange={(event) => setName(event.target.value)} placeholder="Deixe em branco para não criar playlist" />
         </label>
         <fieldset className="youtube-links">
           <legend>Links</legend>
-          {links.map((link, index) => <div key={link.id} className="youtube-link-row">
-            <Input
-              inputMode="url"
-              value={link.value}
-              aria-label={`Link ${index + 1}`}
-              autoFocus={index === links.length - 1 && !link.value}
-              placeholder="https://www.youtube.com/watch?v=…"
-              onChange={(event) => update(link.id, event.target.value)}
-              onPaste={(event) => { if (paste(link.id, event.clipboardData.getData("text"))) event.preventDefault() }}
-            />
-            <Button type="button" variant="ghost" size="icon" aria-label={`Remover link ${index + 1}`} disabled={links.length === 1 && !link.value} onClick={() => remove(link.id)}><X /></Button>
-          </div>)}
+          <div className="youtube-link-list">
+            {links.map((link, index) => <div key={link.id} className="youtube-link-row">
+              <Input
+                inputMode="url"
+                value={link.value}
+                aria-label={`Link ${index + 1}`}
+                autoFocus={index === links.length - 1 && !link.value}
+                placeholder="https://www.youtube.com/watch?v=…"
+                onChange={(event) => update(link.id, event.target.value)}
+                onPaste={(event) => { if (paste(link.id, event.clipboardData.getData("text"))) event.preventDefault() }}
+              />
+              <Button type="button" variant="ghost" size="icon" aria-label={`Remover link ${index + 1}`} disabled={links.length === 1 && !link.value} onClick={() => remove(link.id)}><X /></Button>
+            </div>)}
+          </div>
           <Button type="button" variant="outline" className="youtube-add-link" onClick={() => setLinks((current) => [...current, newField()])}><Plus />Adicionar link</Button>
         </fieldset>
         <p className="muted">Requer o yt-dlp instalado no sistema. Transmissões ao vivo também precisam do ffmpeg.</p>
