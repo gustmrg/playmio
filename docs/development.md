@@ -51,7 +51,8 @@ shared/
   messages.ts        interface text used by both the main process and the interface
 dist-electron/       bundled main.cjs and preload.cjs (generated)
 build/
-  icon.png           app icon used by electron-builder
+  icon.png           app icon used by electron-builder (Windows and Linux)
+  icon-mac.png       macOS app icon: the same art inside Apple's icon grid
 public/
   icon.png           interface favicon
 scripts/
