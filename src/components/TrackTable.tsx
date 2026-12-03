@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Heart, Pause, Play } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Cover } from "@/components/Cover"
 import { folderName, formatTime, trackArtist, type Track } from "@/library"
 
@@ -75,7 +76,7 @@ export function TrackTable({ tracks, currentId, playing, viewMode, likedIds, sel
 
   return <div ref={tableRef} className={`track-table ${viewMode === "grid" ? "track-grid" : ""} ${selected.size ? "selecting" : ""}`} role="table" aria-label="Músicas" aria-rowcount={tracks.length + 1}>
     <div className="track-table-head" role="row" aria-rowindex={1}>
-      <span role="columnheader" className="track-check"><input type="checkbox" aria-label="Selecionar todas as músicas" checked={allSelected} ref={(element) => { if (element) element.indeterminate = someSelected }} onChange={toggleAll} /></span>
+      <span role="columnheader" className="track-check"><Checkbox aria-label="Selecionar todas as músicas" checked={allSelected} indeterminate={someSelected} onChange={toggleAll} /></span>
       <span role="columnheader">#</span><span role="columnheader">Música</span><span role="columnheader">Álbum</span><span role="columnheader">Duração</span><span role="columnheader">Formato</span><span role="columnheader" className="sr-only">Ações</span>
     </div>
     {virtualize && start > 0 ? <div aria-hidden="true" style={{ height: start * ROW_HEIGHT }} /> : null}
@@ -86,7 +87,7 @@ export function TrackTable({ tracks, currentId, playing, viewMode, likedIds, sel
       const artist = trackArtist(track)
       const number = albumNumbering && track.trackNo ? track.trackNo : index + 1
       return <div role="row" aria-rowindex={index + 2} key={track.id} className={`track-row ${currentId === track.id ? "current" : ""} ${isSelected ? "selected" : ""} ${track.missing ? "missing" : ""}`} aria-selected={isSelected}>
-        <div role="cell" className="track-check"><input type="checkbox" aria-label={`Selecionar ${track.title}`} checked={isSelected} onChange={(event) => toggle(track.id, event.target.checked, (event.nativeEvent as MouseEvent).shiftKey)} /></div>
+        <div role="cell" className="track-check"><Checkbox aria-label={`Selecionar ${track.title}`} checked={isSelected} onChange={(event) => toggle(track.id, event.target.checked, (event.nativeEvent as MouseEvent).shiftKey)} /></div>
         <div role="cell" className="track-number">{String(number).padStart(2, "0")}</div>
         <div role="cell" className="track-name"><button className={`track-cover ${isPlaying ? "is-playing" : ""}`} aria-label={`${isPlaying ? "Pausar" : "Reproduzir"} ${track.title}`} onClick={() => onPlay(track.id)}><Cover cover={track.cover} size="small" /><span className="track-cover-overlay">{isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}</span></button><div className="track-text"><button className="track-title" title={track.path} onClick={() => onPlay(track.id)}>{track.title}</button>{track.missing ? <span className="missing-badge" title={`Arquivo não encontrado: ${track.path}`}>Indisponível</span> : artist ? <span className="track-artist">{artist}</span> : null}</div></div>
         <span role="cell" className="track-folder" title={track.album ? track.album : track.folder}>{track.album || <span className="track-no-album">{folderName(track.folder)}</span>}</span>

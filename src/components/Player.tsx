@@ -4,6 +4,7 @@ import { ChevronDown, Download, Heart, ListMusic, Pause, Play, Repeat, Repeat1, 
 import { coverUrl, errorMessage, formatTime, trackArtist, type Track } from "@/library"
 import { trackMediaUrl } from "@/api"
 import { Button } from "@/components/ui/button"
+import { Slider } from "@/components/ui/slider"
 import { Cover } from "@/components/Cover"
 import { YT_DLP_UPDATE_HINT } from "../../shared/messages"
 
@@ -370,9 +371,9 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
           </div>
           <span className="live-badge" title="Transmissão ao vivo">Ao vivo</span>
         </div>
-        : <div className="seek"><span>{formatTime(progress)}</span><input type="range" min={0} max={duration || 1} step={0.1} value={Math.min(progress, duration || 1)} disabled={!track || !duration || resolving} aria-label="Posição da música" onChange={(event) => seekTo(Number(event.target.value))} /><span>{formatTime(duration)}</span></div>}
+        : <div className="seek"><span>{formatTime(progress)}</span><Slider max={duration || 1} step={0.1} value={Math.min(progress, duration || 1)} disabled={!track || !duration || resolving} aria-label="Posição da música" onChange={(event) => seekTo(Number(event.target.value))} /><span>{formatTime(duration)}</span></div>}
     </div>
-    <div className="player-right"><Button variant="ghost" size="icon-xs" aria-label={volume === 0 ? "Ativar som" : "Silenciar"} aria-pressed={volume === 0} title={volume === 0 ? "Ativar som (M)" : "Silenciar (M)"} onClick={toggleMute}>{volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}</Button><input type="range" min={0} max={1} step={0.01} value={volume} aria-label="Volume" onChange={(event) => onVolume(Number(event.target.value))} /><Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={onQueue}><ListMusic /></Button></div>
+    <div className="player-right"><Button variant="ghost" size="icon-xs" aria-label={volume === 0 ? "Ativar som" : "Silenciar"} aria-pressed={volume === 0} title={volume === 0 ? "Ativar som (M)" : "Silenciar (M)"} onClick={toggleMute}>{volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}</Button><Slider step={0.01} value={volume} aria-label="Volume" onChange={(event) => onVolume(Number(event.target.value))} /><Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={onQueue}><ListMusic /></Button></div>
   </footer>
   <Dialog.Root open={nowPlayingOpen && !!track} onOpenChange={setNowPlayingOpen}>
     <Dialog.Portal>
@@ -393,7 +394,7 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
       </div>
       {!live ? (
         <div className="now-playing-seek">
-          <input type="range" min={0} max={duration || 1} step={0.1} value={Math.min(progress, duration || 1)} disabled={!duration || resolving} aria-label="Posição da música" onChange={(event) => seekTo(Number(event.target.value))} />
+          <Slider max={duration || 1} step={0.1} value={Math.min(progress, duration || 1)} disabled={!duration || resolving} aria-label="Posição da música" onChange={(event) => seekTo(Number(event.target.value))} />
           <div className="now-playing-times"><span>{formatTime(progress)}</span><span>{formatTime(duration)}</span></div>
         </div>
       ) : null}
