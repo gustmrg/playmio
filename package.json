@@ -51,6 +51,7 @@
     "wait-on": "^9.5.1"
   },
   "overrides": {
+    "cross-spawn": "7.1.0",
     "app-builder-lib": {
       "minimatch@^10.2.5": "^11.0.9"
     }
