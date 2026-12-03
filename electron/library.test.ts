@@ -390,3 +390,21 @@ test("encrypts indexer API keys on disk, migrates legacy plaintext keys, and han
   const migrated = new LocalLibrary(storeFile, { secretCodec: codec })
   assert.equal((await migrated.load()).discover.apiKey, "legacy-plain-key")
 })
+
+test("a named YouTube import creates a playlist with every video sent", async (t) => {
+  const { library } = await fixture(t)
+  const known = { url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", title: "Faixa", channel: "Canal", isLive: false }
+  const fresh = { url: "https://www.youtube.com/watch?v=0sfDth4lMLc", title: "lofi radio", channel: "Lofi Girl", isLive: false }
+
+  const single = await library.addVideos([known], "Lo Fi")
+  assert.equal(present(single.playlist).name, "Lo Fi")
+  assert.deepEqual(present(single.playlist).trackIds, single.imported)
+
+  // Videos already in the library still belong to the new playlist.
+  const mixed = await library.addVideos([known, fresh, known], "Mix")
+  assert.equal(mixed.imported.length, 1)
+  assert.equal(present(mixed.playlist).trackIds.length, 2)
+  assert.ok(present(mixed.playlist).trackIds.includes(present(single.playlist).trackIds[0]))
+
+  assert.equal((await library.addVideos([known, fresh])).playlist, undefined)
+})

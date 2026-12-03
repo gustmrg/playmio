@@ -163,7 +163,9 @@ h1 { margin: 0; font-size: 32px; line-height: 1.2; letter-spacing: -1px; font-we
 .queue-row svg { flex-shrink: 0; }
 .playlist-form { display: flex; flex-direction: column; gap: 16px; min-height: 0; flex: 1; padding: 0 8px; }
 .playlist-form > label { display: flex; flex-direction: column; gap: 8px; }
-.youtube-links { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; margin: 0; padding: 0; border: 0; }
+.youtube-links { display: flex; flex-direction: column; gap: 8px; min-height: 0; margin: 0; padding: 0; border: 0; }
+/* Padding offset by a negative margin keeps the inputs' focus ring from being clipped by the scroll area. */
+.youtube-link-list { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; padding: 4px; margin: -4px; }
 .youtube-links legend { margin-bottom: 8px; padding: 0; }
 .youtube-link-row { display: flex; align-items: center; gap: 4px; }
 .youtube-add-link { align-self: flex-start; }

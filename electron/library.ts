@@ -375,11 +375,13 @@ export class LocalLibrary implements TrackFiles {
 
   async addVideos(videos: readonly (YouTubeVideoInput | null | undefined)[], playlistName = ""): Promise<ImportResult> {
     const imported: string[] = []
+    const valid: string[] = []
     for (const video of videos) {
       if (!video || !isYouTubeTrackPath(video.url)) continue
       const track: Track = describeYouTube(video.url, video.title, video.channel, video.isLive)
       track.addedAt = this.tracks.get(track.id)?.addedAt || Date.now()
       if (!this.tracks.has(track.id)) imported.push(track.id)
+      valid.push(track.id)
       this.tracks.set(track.id, track)
     }
     await this.persist()
@@ -388,7 +390,8 @@ export class LocalLibrary implements TrackFiles {
       tracks: [...this.tracks.values()],
       imported: unique,
       skipped: videos.length - unique.length,
-      playlist: playlistName && videos.length > 1 ? { id: randomUUID(), name: playlistName, trackIds: unique } : undefined,
+      // Videos already in the library still belong to the named playlist.
+      playlist: playlistName && valid.length ? { id: randomUUID(), name: playlistName, trackIds: [...new Set(valid)] } : undefined,
     }
   }
 
