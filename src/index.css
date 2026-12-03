@@ -163,9 +163,10 @@ h1 { margin: 0; font-size: 32px; line-height: 1.2; letter-spacing: -1px; font-we
 .queue-row svg { flex-shrink: 0; }
 .playlist-form { display: flex; flex-direction: column; gap: 16px; min-height: 0; flex: 1; padding: 0 8px; }
 .playlist-form > label { display: flex; flex-direction: column; gap: 8px; }
-.youtube-links { flex: 1; min-height: 0; }
-.youtube-links textarea { width: 100%; min-height: 150px; resize: vertical; background: #19191e; border: 1px solid #35353e; border-radius: 8px; color: #f1f1f4; padding: 10px 12px; font: inherit; font-size: 13px; line-height: 1.6; }
-.youtube-links textarea:focus { outline: none; border-color: #ef6464; }
+.youtube-links { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; margin: 0; padding: 0; border: 0; }
+.youtube-links legend { margin-bottom: 8px; padding: 0; }
+.youtube-link-row { display: flex; align-items: center; gap: 4px; }
+.youtube-add-link { align-self: flex-start; }
 .playlist-choices { flex: 1; min-height: 0; overflow: auto; }
 .playlist-choices label { display: flex; align-items: center; gap: 12px; padding: 10px 0; cursor: pointer; }
 .playlist-choices span { overflow-wrap: anywhere; min-width: 0; }
