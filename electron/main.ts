@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, protocol, safeStorage, shell } from "electron"
+import { app, autoUpdater as nativeUpdater, BrowserWindow, ipcMain, dialog, protocol, safeStorage, shell } from "electron"
 import type { IpcMainEvent, IpcMainInvokeEvent } from "electron"
 import path from "node:path"
 import os from "node:os"
@@ -94,6 +94,17 @@ function createWindow() {
     webPreferences: { preload: path.join(import.meta.dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true },
   })
   win.once("ready-to-show", () => win.show())
+  // On macOS, closing the window only hides it, so playback in the renderer
+  // keeps going; the Dock icon brings it back and Cmd+Q quits.
+  win.on("close", (event) => {
+    if (process.platform !== "darwin" || quitRequested) return
+    event.preventDefault()
+    // A hidden full-screen window would leave an empty Space behind.
+    if (win.isFullScreen()) {
+      win.once("leave-full-screen", () => win.hide())
+      win.setFullScreen(false)
+    } else win.hide()
+  })
   // Never spawn secondary Electron windows; open only allowlisted project docs in the system browser.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (isAllowedExternalUrl(url)) void shell.openExternal(url)
@@ -340,11 +351,20 @@ app.whenReady().then(async () => {
     onChange: (state) => broadcast("update:state", state),
   })
   createWindow()
-  app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
+  app.on("activate", () => {
+    const win = BrowserWindow.getAllWindows()[0]
+    if (win) win.show()
+    else createWindow()
+  })
 })
 
+// Set once quitting starts, so windows close instead of hiding. Installing an
+// update on macOS closes the windows before "before-quit" is emitted.
+let quitRequested = false
+if (process.platform === "darwin") nativeUpdater.on("before-quit-for-update", () => { quitRequested = true })
 let quitting = false
 app.on("before-quit", (event) => {
+  quitRequested = true
   if (quitting) return
   event.preventDefault()
   // Destroying the engine cancels pending saves, which may still queue
