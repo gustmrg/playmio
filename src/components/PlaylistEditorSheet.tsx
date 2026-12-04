@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { filterTracks, type Playlist, type Track } from "@/library"
@@ -34,8 +35,7 @@ export function PlaylistEditorSheet({ playlist, isExisting, tracks, onChange, on
         <div className="playlist-choices">
           {filterTracks(tracks, search).map((track) => (
             <label key={track.id}>
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={playlist.trackIds.includes(track.id)}
                 onChange={(event) => onChange({
                   ...playlist,
