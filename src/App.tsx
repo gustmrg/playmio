@@ -20,10 +20,10 @@ type View = "library" | "albums" | "folders" | "playlists" | "liked" | "recent" 
 const navigationGroups = [
   { label: "OUVIR", items: [
     { id: "library", label: "Biblioteca", icon: LibraryIcon },
+    { id: "discover", label: "Descobrir", icon: Compass },
     { id: "albums", label: "Álbuns", icon: Disc3 },
     { id: "recent", label: "Recentes", icon: Clock3 },
     { id: "liked", label: "Favoritos", icon: Heart },
-    { id: "discover", label: "Descobrir", icon: Compass },
   ] },
   { label: "ORGANIZAR", items: [
     { id: "playlists", label: "Playlists", icon: ListMusic },
