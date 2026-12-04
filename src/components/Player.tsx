@@ -1,4 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react"
+import { Dialog } from "@base-ui/react/dialog"
 import { ChevronDown, Download, Heart, ListMusic, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react"
 import { coverUrl, errorMessage, formatTime, trackArtist, type Track } from "@/library"
 import { trackMediaUrl } from "@/api"
@@ -373,17 +374,19 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     </div>
     <div className="player-right"><Button variant="ghost" size="icon-xs" aria-label={volume === 0 ? "Ativar som" : "Silenciar"} aria-pressed={volume === 0} title={volume === 0 ? "Ativar som (M)" : "Silenciar (M)"} onClick={toggleMute}>{volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}</Button><input type="range" min={0} max={1} step={0.01} value={volume} aria-label="Volume" onChange={(event) => onVolume(Number(event.target.value))} /><Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={onQueue}><ListMusic /></Button></div>
   </footer>
-  {nowPlayingOpen && track ? (
-    <div className="now-playing-overlay" role="dialog" aria-modal="true" aria-label="Tocando agora">
+  <Dialog.Root open={nowPlayingOpen && !!track} onOpenChange={setNowPlayingOpen}>
+    <Dialog.Portal>
+    <Dialog.Backdrop className="now-playing-backdrop" />
+    {track ? <Dialog.Popup className="now-playing-overlay">
       <div className="now-playing-header">
-        <Button variant="ghost" size="icon" aria-label="Fechar player" onClick={() => setNowPlayingOpen(false)}><ChevronDown size={24} /></Button>
+        <Dialog.Close render={<Button variant="ghost" size="icon" aria-label="Fechar player" />}><ChevronDown size={24} /></Dialog.Close>
         <span>TOCANDO AGORA</span>
         <Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={() => { setNowPlayingOpen(false); onQueue() }}><ListMusic size={22} /></Button>
       </div>
       <div className="now-playing-cover"><Cover cover={track.cover} size="large" /></div>
       <div className="now-playing-meta">
         <div className="truncate">
-          <h2>{track.title}</h2>
+          <Dialog.Title>{track.title}</Dialog.Title>
           <p>{status}</p>
         </div>
         <Button variant="ghost" size="icon" aria-label={liked ? "Remover dos favoritos" : "Favoritar música"} aria-pressed={liked} className={liked ? "accent" : ""} onClick={onLike}><Heart size={24} fill={liked ? "currentColor" : "none"} /></Button>
@@ -401,7 +404,8 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
         <Button variant="ghost" size="icon" aria-label="Próxima música" onClick={() => onNext()}><SkipForward size={28} /></Button>
         <Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={() => { setNowPlayingOpen(false); onQueue() }}><ListMusic size={22} /></Button>
       </div>
-    </div>
-  ) : null}
+    </Dialog.Popup> : null}
+    </Dialog.Portal>
+  </Dialog.Root>
   </>
 }
