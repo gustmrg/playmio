@@ -15,13 +15,14 @@ npm run dist         # packaging into release/
 
 The main process and preload are TypeScript in `electron/`. `scripts/build-electron.mjs` bundles them with esbuild into `dist-electron/main.cjs` and `dist-electron/preload.cjs`, which is what Electron and the packaged app load; see [ADR 4](adr/0004-main-process-in-typescript.md). The IPC contract lives in `shared/ipc.ts`: the main process registers handlers against it, the preload exposes it as `window.desktop`, and the renderer reads it, so a mismatch fails the typecheck.
 
-The packaging targets are DMG, NSIS, AppImage, and deb, plus a macOS ZIP for the update feed. The app's internal identifier (`appId`) stays the same to keep its data directory. Changes go in through pull requests, and [CI](../.github/workflows/ci.yml) runs `typecheck`, `test`, and `build`. To publish a version, see [Releases](releasing.md).
+The packaging targets are DMG, NSIS, AppImage, and deb, plus a macOS ZIP for the update feed. The app's internal identifier (`appId`) stays the same to keep its data directory. Changes go in through pull requests, and [CI](../.github/workflows/ci.yml) runs `typecheck`, `test`, and `build`. Pull requests that change `package.json` or `package-lock.json` also build unpacked apps on macOS, Linux, and Windows with the release targets. To publish a version, see [Releases](releasing.md).
 
 ## Layout
 
 ```text
 .github/workflows/
-  ci.yml             typecheck, tests, and build on PRs and main
+  ci.yml             typecheck, tests, and build on PRs and main;
+                     packaging on PRs that change dependencies
   release.yml        version, packaging, and release publishing
 docs/                detailed documentation
   adr/               architecture decision records
