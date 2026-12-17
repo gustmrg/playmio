@@ -7,10 +7,11 @@ import { pipeline } from "node:stream/promises"
 import type { ReadableStream as NodeReadableStream } from "node:stream/web"
 import type { Preferences } from "../shared/types.ts"
 import type { EventChannels } from "../shared/ipc.ts"
-import { audioResponse } from "../electron/audio.ts"
+import { audioResponse, fileAudioResponse } from "../electron/audio.ts"
 import { coverResponse } from "../electron/metadata.ts"
 import type { LocalLibrary } from "../electron/library.ts"
 import { isWithin } from "../electron/library.ts"
+import { parseAudioQuality, type TranscodeCache } from "../electron/transcode.ts"
 import { clearSessionCookie, createSessionCookie, isAuthenticated, verifyPassword } from "./auth.ts"
 
 const MAX_LOGIN_BYTES = 16 * 1024
@@ -45,6 +46,7 @@ export type PlaymioServerOptions = {
   password?: string
   sessionSecret?: string
   heartbeatMs?: number
+  transcoder?: TranscodeCache
 }
 
 export type PlaymioServer = {
@@ -149,7 +151,7 @@ async function serveStatic(res: ServerResponse, staticDir: string, pathname: str
 }
 
 export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServer {
-  const { library, coversDir, staticDir, heartbeatMs = 25_000 } = options
+  const { library, coversDir, staticDir, heartbeatMs = 25_000, transcoder } = options
   const password = options.password?.trim() || ""
   const sessionSecret = options.sessionSecret || ""
   const sseClients = new Set<ServerResponse>()
@@ -259,6 +261,38 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
       const headers = new Headers()
       if (typeof req.headers.range === "string") headers.set("range", req.headers.range)
       const webReq = new Request(`http://track/${id}`, { method, headers })
+      const quality = parseAudioQuality(url.searchParams.get("quality"))
+      if (quality !== "original" && transcoder && /^[a-f0-9]{64}$/.test(id)) {
+        const filePath = await library.resolveTrack(id).catch(() => null)
+        if (!filePath) {
+          res.writeHead(404)
+          res.end()
+          return
+        }
+        const meta = library.tracks.get(id)
+        try {
+          const result = await transcoder.resolveFile({
+            id,
+            filePath,
+            size: meta?.size,
+            modifiedAt: meta?.modifiedAt,
+            duration: meta?.duration,
+            quality,
+          })
+          const response = await fileAudioResponse(webReq, result.filePath, result.contentType)
+          response.headers.set("X-Playmio-Transcode", result.transcoded ? "transcoded" : "bypassed")
+          await sendWebResponse(res, response, method === "HEAD")
+          return
+        } catch (error) {
+          // Fall back to the original file if ffmpeg is unavailable or fails
+          // so playback still works on hosts without ffmpeg installed.
+          console.error(`Transcode failed for ${id}:`, error instanceof Error ? error.message : String(error))
+          const response = await fileAudioResponse(webReq, filePath)
+          response.headers.set("X-Playmio-Transcode", "fallback")
+          await sendWebResponse(res, response, method === "HEAD")
+          return
+        }
+      }
       const response = await audioResponse(webReq, library)
       await sendWebResponse(res, response, method === "HEAD")
       return
@@ -299,7 +333,10 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
     if (heartbeat) clearInterval(heartbeat)
     for (const client of sseClients) client.end()
     sseClients.clear()
-    await new Promise<void>((resolve) => { server.close(() => resolve()) })
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve())
+      server.closeAllConnections()
+    })
   }
 
   return { server, enqueue, broadcast, close }

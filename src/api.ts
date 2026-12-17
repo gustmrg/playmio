@@ -1,14 +1,37 @@
-import type { Library, Preferences, Track } from "../shared/types"
+import type { AudioQuality, Library, Preferences, Track } from "../shared/types"
 
 export type AppMode = "desktop" | "remote" | "browser"
 export type AuthStatus = { required: boolean; authenticated: boolean }
 
+const REMOTE_QUALITY_KEY = "playmio:remote-quality"
+
 export const isDesktop = () => Boolean(window.desktop)
 
-export function trackMediaUrl(track: Pick<Track, "id" | "url" | "source">): string | undefined {
+function defaultRemoteQuality(): AudioQuality {
+  if (typeof window === "undefined") return "original"
+  const ua = navigator.userAgent || ""
+  if (/iPhone|iPad|iPod|Android|Mobile/i.test(ua)) return "mobile"
+  if (typeof window.matchMedia === "function" && window.matchMedia("(max-width: 767px)").matches) return "mobile"
+  return "original"
+}
+
+export function getRemoteQuality(): AudioQuality {
+  try {
+    const saved = window.localStorage.getItem(REMOTE_QUALITY_KEY)
+    if (saved === "original" || saved === "high" || saved === "mobile") return saved
+  } catch { /* ignore storage errors */ }
+  return defaultRemoteQuality()
+}
+
+export function setRemoteQuality(quality: AudioQuality): void {
+  try { window.localStorage.setItem(REMOTE_QUALITY_KEY, quality) } catch { /* ignore storage errors */ }
+}
+
+export function trackMediaUrl(track: Pick<Track, "id" | "url" | "source">, quality: AudioQuality = "original"): string | undefined {
   if (track.source === "youtube") return undefined
   if (track.url) return track.url
-  return isDesktop() ? `playmio://track/${track.id}` : `./media/track/${track.id}`
+  if (isDesktop()) return `playmio://track/${track.id}`
+  return quality === "original" ? `./media/track/${track.id}` : `./media/track/${track.id}?quality=${quality}`
 }
 
 export function coverMediaUrl(track?: { cover?: string }): string | undefined {

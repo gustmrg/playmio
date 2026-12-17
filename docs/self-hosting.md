@@ -46,6 +46,12 @@ Playmio includes a headless Node.js server (`server/index.ts`) that serves your 
 | `PLAYMIO_STATIC_DIR` | `../dist` (`/app/dist` in Docker) | Built frontend directory |
 | `PLAYMIO_PASSWORD` | *(empty)* | Enables session-cookie authentication when set |
 | `PLAYMIO_SESSION_SECRET` | *(auto-generated)* | HMAC secret for signing session cookies; persisted in `session.secret` if omitted |
+| `PLAYMIO_TRANSCODE_CACHE_DIR` | `<dataDir>/transcode-cache` | Temporary LRU cache for transcoded M4A/AAC files |
+| `PLAYMIO_TRANSCODE_MAX_MB` | `512` | Maximum disk cache size in MB for transcoded files (`0` disables transcoding) |
+
+## Mobile audio quality and iOS compatibility
+
+Remote clients can switch between **Móvel (128k)**, **Alta (192k)**, and **Original** in the player (mobile browsers default to `128k`). When transcoding is requested, the server uses `ffmpeg` to produce a faststart M4A/AAC file (`audio/mp4`) in a temporary LRU cache so iOS Safari gets full byte-range seeking and significantly lower mobile data usage for FLAC, WAV, OGG, Opus, and high-bitrate files. Files that are already iOS-compatible (MP3/M4A/AAC) at or below the target bitrate are served without re-encoding.
 
 ## Running locally without Docker
 

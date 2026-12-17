@@ -35,6 +35,9 @@ export type TorrentSaved = { name: string; saved: number; failed: number; cancel
 
 export type YouTubeResolved = { url: string; isLive: boolean }
 
+export type AudioQuality = "original" | "high" | "mobile"
+export type TranscodeCacheStats = { bytes: number; files: number; maxBytes: number }
+
 // The main process owns the update state, so a download keeps going and stays
 // visible when the settings dialog closes. `current` is the installed version.
 export type UpdateStatus =

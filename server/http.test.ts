@@ -1,15 +1,20 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { createHash } from "node:crypto"
+import { PassThrough } from "node:stream"
+import type { ChildProcess } from "node:child_process"
 import type { Library } from "../shared/types.ts"
 import { LocalLibrary } from "../electron/library.ts"
+import { TranscodeCache } from "../electron/transcode.ts"
+import type { Spawn } from "../electron/live.ts"
 import { createPlaymioServer } from "./http.ts"
 import { loadOrCreateSessionSecret, verifySessionToken, signSession } from "./auth.ts"
 
-async function makeFixture(options: { password?: string; withStatic?: boolean } = {}) {
+async function makeFixture(options: { password?: string; withStatic?: boolean; transcoder?: (dataDir: string) => TranscodeCache } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "playmio-server-test-"))
   const musicDir = path.join(root, "music")
   const dataDir = path.join(root, "data")
@@ -42,6 +47,7 @@ async function makeFixture(options: { password?: string; withStatic?: boolean } 
   assert.ok(track, "expected synthetic track to be imported")
 
   const sessionSecret = options.password ? await loadOrCreateSessionSecret(dataDir) : ""
+  const transcoder = options.transcoder?.(dataDir)
   const playmio = createPlaymioServer({
     library,
     coversDir,
@@ -49,6 +55,7 @@ async function makeFixture(options: { password?: string; withStatic?: boolean } 
     password: options.password,
     sessionSecret,
     heartbeatMs: 0,
+    transcoder,
   })
   await new Promise<void>((resolve) => playmio.server.listen(0, "127.0.0.1", () => resolve()))
   const address = playmio.server.address()
@@ -207,5 +214,62 @@ test("streams SSE library updates to connected clients", async () => {
   } finally {
     controller.abort()
     await fx.cleanup()
+  }
+})
+
+test("transcodes /media/track/:id on demand with full byte-range support and falls back when ffmpeg is missing", async () => {
+  const transcodedBytes = Buffer.from("ftypM4A-transcoded-payload-for-ios-streaming")
+  let spawns = 0
+  const okSpawn: Spawn = (_cmd, args) => {
+    spawns++
+    const out = args[args.length - 1]!
+    const child = Object.assign(new EventEmitter(), { stderr: new PassThrough(), exitCode: null as number | null, signalCode: null, kill: () => true })
+    setImmediate(() => {
+      void fs.writeFile(out, transcodedBytes).then(() => {
+        child.exitCode = 0
+        child.emit("close", 0, null)
+      })
+    })
+    return child as unknown as ChildProcess
+  }
+
+  const fx = await makeFixture({
+    transcoder: (dataDir) => new TranscodeCache({ cacheDir: path.join(dataDir, "transcode"), spawn: okSpawn }),
+  })
+  try {
+    const res = await fetch(`${fx.baseUrl}/media/track/${fx.track.id}?quality=mobile`)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get("content-type"), "audio/mp4")
+    assert.equal(res.headers.get("accept-ranges"), "bytes")
+    assert.equal(res.headers.get("x-playmio-transcode"), "transcoded")
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), transcodedBytes)
+    assert.equal(spawns, 1)
+
+    // Subsequent byte-range probe (like iOS Safari's bytes=0-1) hits cache without spawning ffmpeg again.
+    const probe = await fetch(`${fx.baseUrl}/media/track/${fx.track.id}?quality=mobile`, { headers: { Range: "bytes=0-7" } })
+    assert.equal(probe.status, 206)
+    assert.equal(probe.headers.get("content-range"), `bytes 0-7/${transcodedBytes.length}`)
+    assert.deepEqual(Buffer.from(await probe.arrayBuffer()), transcodedBytes.subarray(0, 8))
+    assert.equal(spawns, 1)
+  } finally {
+    await fx.cleanup()
+  }
+
+  // When ffmpeg is unavailable, /media/track/:id falls back to the original audio.
+  const missingSpawn: Spawn = () => {
+    const child = Object.assign(new EventEmitter(), { stderr: new PassThrough(), exitCode: null, signalCode: null, kill: () => true })
+    setImmediate(() => child.emit("error", Object.assign(new Error("spawn ffmpeg ENOENT"), { code: "ENOENT" })))
+    return child as unknown as ChildProcess
+  }
+  const fxFallback = await makeFixture({
+    transcoder: (dataDir) => new TranscodeCache({ cacheDir: path.join(dataDir, "transcode"), spawn: missingSpawn }),
+  })
+  try {
+    const res = await fetch(`${fxFallback.baseUrl}/media/track/${fxFallback.track.id}?quality=mobile`)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get("x-playmio-transcode"), "fallback")
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), fxFallback.audioBytes)
+  } finally {
+    await fxFallback.cleanup()
   }
 })
