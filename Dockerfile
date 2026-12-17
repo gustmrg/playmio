@@ -13,6 +13,9 @@ RUN npx vite build
 FROM node:24-slim AS runtime
 WORKDIR /app
 
+# ffmpeg and yt-dlp enable on-demand AAC/M4A transcoding and remote YouTube playback.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg yt-dlp && rm -rf /var/lib/apt/lists/*
+
 ENV NODE_ENV=production \
     PLAYMIO_HOST=0.0.0.0 \
     PLAYMIO_PORT=3847 \

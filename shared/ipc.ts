@@ -1,6 +1,6 @@
 import type {
   DiscoverResult, DiscoverSettings, DiscoverTest, ImportResult, Library, MissingRemoved, Preferences, PreparedTorrentTrack,
-  SaveStarted, TorrentExpansion, TorrentProgress, TorrentSaved, Track, UpdateState, YouTubeResolved,
+  RemoteAccessState, RemoteAccessUpdate, SaveStarted, TailscaleStatus, TorrentExpansion, TorrentProgress, TorrentSaved, Track, UpdateState, YouTubeResolved,
 } from "./types.ts"
 
 // The single IPC contract. electron/main.ts registers handlers against it,
@@ -43,6 +43,17 @@ export interface InvokeChannels {
   "update:download": { args: []; result: void }
   "update:install": { args: []; result: void }
   "update:release-notes": { args: []; result: void }
+  // Embedded HTTP server for remote/mobile access. Passwords stay in the main
+  // process and are never returned to the renderer or stored in library.json.
+  "remote:state": { args: []; result: RemoteAccessState }
+  "remote:update": { args: [update: RemoteAccessUpdate]; result: RemoteAccessState }
+  "remote:clear-cache": { args: []; result: RemoteAccessState }
+  // One-click Tailscale Serve management from the Settings UI. The main
+  // process runs fixed argument arrays via execFile against its own port.
+  "remote:tailscale-status": { args: []; result: TailscaleStatus }
+  "remote:tailscale-enable": { args: []; result: TailscaleStatus }
+  "remote:tailscale-disable": { args: []; result: TailscaleStatus }
+  "remote:tailscale-open-url": { args: [url: string]; result: void }
 }
 
 // ipcRenderer.send → ipcMain.on, fire and forget.
@@ -54,9 +65,12 @@ export interface EventChannels {
   // Old track id → new track id for files renamed or moved inside watched
   // folders, so favorites, playlists, and tag edits follow them.
   "library:moved": Record<string, string>
+  // Pushed when a remote client updates playlists, favorites, or tag edits.
+  "library:preferences": Preferences
   "torrent:progress": TorrentProgress[]
   "torrent:saved": TorrentSaved
   "update:state": UpdateState
+  "remote:state": RemoteAccessState
 }
 
 export type InvokeChannel = keyof InvokeChannels
@@ -95,6 +109,7 @@ export interface DesktopApi {
   onTorrentSaved: Subscribe<"torrent:saved">
   onLibraryTracks: Subscribe<"library:tracks">
   onLibraryMoved: Subscribe<"library:moved">
+  onLibraryPreferences: Subscribe<"library:preferences">
   onTorrentProgress: Subscribe<"torrent:progress">
   updateState: Invoke<"update:state">
   checkForUpdate: Invoke<"update:check">
@@ -102,4 +117,12 @@ export interface DesktopApi {
   installUpdate: Invoke<"update:install">
   openReleaseNotes: Invoke<"update:release-notes">
   onUpdateState: Subscribe<"update:state">
+  remoteState: Invoke<"remote:state">
+  updateRemote: Invoke<"remote:update">
+  clearTranscodeCache: Invoke<"remote:clear-cache">
+  onRemoteState: Subscribe<"remote:state">
+  tailscaleStatus: Invoke<"remote:tailscale-status">
+  enableTailscaleServe: Invoke<"remote:tailscale-enable">
+  disableTailscaleServe: Invoke<"remote:tailscale-disable">
+  openTailscaleUrl: Invoke<"remote:tailscale-open-url">
 }

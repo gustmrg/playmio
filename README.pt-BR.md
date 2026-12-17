@@ -34,6 +34,7 @@ A biblioteca começa vazia e só tem o que você adicionar explicitamente.
 - **Torrents pelo seu indexador:** o **Descobrir** busca na sua instância do **Prowlarr** ou **Jackett** (Torznab), toca qualquer faixa na hora por streaming e permite salvar na biblioteca os álbuns ou faixas que você quiser manter.
 - **Vídeos, playlists e lives do YouTube:** cole links para ouvir por streaming resolvido sob demanda pelo `yt-dlp`. Transmissões ao vivo tocam via `ffmpeg` e reconectam sozinhas em caso de queda.
 - **Playlists e fila:** crie playlists a partir de faixas selecionadas, reordene, importe e exporte arquivos **M3U/M3U8** em UTF-8 e salve a fila atual como playlist.
+- **Acesso remoto no celular:** ative o servidor embutido em **Configurações → Acesso remoto** (ou suba o servidor headless em Docker no Raspberry Pi) para ouvir sua biblioteca local e faixas do YouTube no iOS/Android via Tailscale HTTPS pelo PWA integrado ou por apps nativos **OpenSubsonic** (como Amperfy, Arpeggi e Symfonium), com transcodificação M4A/AAC sob demanda para economizar dados móveis.
 - **Seus arquivos intactos:** os arquivos de áudio importados nunca são movidos, editados nem excluídos. Edições de álbum e tags ficam apenas no aplicativo e podem ser revertidas a qualquer momento.
 - **Local-first e sem telemetria:** sua biblioteca, playlists e preferências ficam em um arquivo JSON local. O acesso à rede acontece apenas para o YouTube e para o indexador e os torrents que você configurar.
 

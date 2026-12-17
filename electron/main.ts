@@ -1,14 +1,14 @@
-import { app, autoUpdater as nativeUpdater, BrowserWindow, ipcMain, dialog, protocol, safeStorage, shell } from "electron"
+import { app, autoUpdater as nativeUpdater, BrowserWindow, ipcMain, dialog, powerSaveBlocker, protocol, safeStorage, shell } from "electron"
 import type { IpcMainEvent, IpcMainInvokeEvent } from "electron"
 import path from "node:path"
 import os from "node:os"
 import { pathToFileURL } from "node:url"
 import type { EventChannels, InvokeArgs, InvokeChannel, InvokeResult, SendChannel } from "../shared/ipc.ts"
-import type { Library, YouTubeResolved } from "../shared/types.ts"
+import type { Library } from "../shared/types.ts"
 import { LocalLibrary, AUDIO_EXTENSIONS } from "./library.ts"
 import type { SecretCodec } from "./library.ts"
 import { audioResponse } from "./audio.ts"
-import { parseYouTubeLinks, fetchVideos, resolveStream } from "./youtube.ts"
+import { parseYouTubeLinks, fetchVideos, createYouTubeResolver, resolveStream, COMPATIBLE_STREAM_FORMAT } from "./youtube.ts"
 import type { YouTubeVideo } from "./youtube.ts"
 import { searchDiscover, testDiscover, cleanDiscoverSettings, isIndexerUrl } from "./discover.ts"
 import { TorrentEngine } from "./torrent.ts"
@@ -18,6 +18,8 @@ import { FolderWatchers } from "./folders.ts"
 import { autoUpdater, DebUpdater, PacmanUpdater, RpmUpdater } from "electron-updater"
 import { UpdateService, relaunchAfterExit, resolveAutoInstallSupport } from "./updates.ts"
 import { macToolPath } from "./tool-path.ts"
+import { RemoteServerManager } from "./remote.ts"
+import { TailscaleService, isAllowedTailscaleUrl } from "./tailscale.ts"
 
 if (process.platform === "darwin") process.env.PATH = macToolPath(process.env.PATH, os.homedir())
 
@@ -29,6 +31,7 @@ let library: LocalLibrary
 let engine: TorrentEngine
 let watchers: FolderWatchers | undefined
 let updates: UpdateService
+let remote: RemoteServerManager | undefined
 let ready: Promise<Library>
 let operations: Promise<unknown> = Promise.resolve()
 protocol.registerSchemesAsPrivileged([
@@ -70,6 +73,8 @@ function broadcast<E extends keyof EventChannels>(channel: E, payload: EventChan
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(channel, payload)
   }
+  if (channel === "library:tracks") remote?.broadcast("library:tracks", payload as EventChannels["library:tracks"])
+  else if (channel === "library:moved") remote?.broadcast("library:moved", payload as EventChannels["library:moved"])
 }
 
 // Discover and torrent calls stay outside the serialized library queue:
@@ -173,34 +178,29 @@ handle("library:save-folder", async (win) => {
   return selection.canceled ? null : library.setSaveFolder(selection.filePaths[0])
 })
 
-// Googlevideo stream URLs expire after a few hours; cache only within that window.
-// Each entry keeps the URL and whether the video was live when resolved.
-const streamCache = new Map<string, YouTubeResolved & { expires: number }>()
-const resolving = new Map<string, Promise<YouTubeResolved>>()
-const STREAM_CACHE_TTL = 4 * 60 * 60 * 1000
 const lives = new LiveStreams()
+const remoteLives = new LiveStreams()
+const tailscale = new TailscaleService()
 let ffmpegCheck: Promise<boolean> | undefined
 
 // Shared by the resolve IPC and the playmio://live/ route. yt-dlp can
 // take seconds, so this runs outside the library queue, and concurrent calls
 // for one track share one run. `fresh` skips the cache, e.g. after a live's
 // manifest expired.
-function resolveYouTube(id: string, fresh = false): Promise<YouTubeResolved> {
-  const cached = streamCache.get(id)
-  if (!fresh && cached && cached.expires > Date.now()) return Promise.resolve({ url: cached.url, isLive: cached.isLive })
-  const pending = resolving.get(id)
-  if (pending) return pending
-  const job = (async () => {
-    const track = library.snapshot().tracks.find((item) => item.id === id && item.source === "youtube")
-    if (!track) throw new Error("Esta música do YouTube não está mais na biblioteca.")
-    const { url, isLive } = await resolveStream(track.path)
-    streamCache.set(id, { url, isLive, expires: Date.now() + STREAM_CACHE_TTL })
+const resolveYouTube = createYouTubeResolver({
+  getTrack: (id) => library.tracks.get(id),
+  onLiveChange: (id, isLive) => {
     void enqueue(async () => { if (await library.setLive(id, isLive)) broadcast("library:tracks", library.snapshot().tracks) }).catch(() => {})
-    return { url, isLive }
-  })().finally(() => resolving.delete(id))
-  resolving.set(id, job)
-  return job
-}
+  },
+})
+
+const resolveRemoteYouTube = createYouTubeResolver({
+  getTrack: (id) => library.tracks.get(id),
+  resolve: (url) => resolveStream(url, COMPATIBLE_STREAM_FORMAT),
+  onLiveChange: (id, isLive) => {
+    void enqueue(async () => { if (await library.setLive(id, isLive)) broadcast("library:tracks", library.snapshot().tracks) }).catch(() => {})
+  },
+})
 
 // Fetching YouTube metadata via yt-dlp can take up to two minutes; keep it
 // outside the library queue and serialize only the library mutation.
@@ -271,6 +271,38 @@ handleConcurrent("update:check", () => updates.check())
 handleConcurrent("update:download", () => updates.download())
 handleConcurrent("update:install", () => updates.install())
 handleConcurrent("update:release-notes", () => shell.openExternal(RELEASES_URL))
+handleConcurrent("remote:state", () => {
+  if (!remote) throw new Error("Servidor remoto ainda não inicializado.")
+  return remote.state()
+})
+handleConcurrent("remote:update", (_win, update) => {
+  if (!remote) throw new Error("Servidor remoto ainda não inicializado.")
+  return remote.update(update)
+})
+handleConcurrent("remote:clear-cache", () => {
+  if (!remote) throw new Error("Servidor remoto ainda não inicializado.")
+  return remote.clearCache()
+})
+handleConcurrent("remote:tailscale-status", async () => {
+  if (!remote) throw new Error("Servidor remoto ainda não inicializado.")
+  const current = await remote.state()
+  return tailscale.status(current.port)
+})
+handleConcurrent("remote:tailscale-enable", async () => {
+  if (!remote) throw new Error("Servidor remoto ainda não inicializado.")
+  const current = await remote.state()
+  if (!current.running) throw new Error("Ative o servidor de acesso remoto antes de publicar no Tailscale.")
+  return tailscale.enableServe(current.port)
+})
+handleConcurrent("remote:tailscale-disable", async () => {
+  if (!remote) throw new Error("Servidor remoto ainda não inicializado.")
+  const current = await remote.state()
+  return tailscale.disableServe(current.port)
+})
+handleConcurrent("remote:tailscale-open-url", async (_win, url) => {
+  if (typeof url !== "string" || !isAllowedTailscaleUrl(url)) throw new Error("Endereço do Tailscale não autorizado.")
+  await shell.openExternal(url)
+})
 
 // Watched folders report changes from outside the app; reconciling them is a
 // library mutation, so it goes through the queue like any import.
@@ -306,8 +338,10 @@ function createSecretCodec(): SecretCodec | undefined {
 }
 
 app.whenReady().then(async () => {
-  const coversDir = path.join(app.getPath("userData"), "covers")
-  library = new LocalLibrary(path.join(app.getPath("userData"), "local-library.json"), { defaultSaveFolder: defaultSaveFolder(), coversDir, secretCodec: createSecretCodec() })
+  const userData = app.getPath("userData")
+  const coversDir = path.join(userData, "covers")
+  const secretCodec = createSecretCodec()
+  library = new LocalLibrary(path.join(userData, "local-library.json"), { defaultSaveFolder: defaultSaveFolder(), coversDir, secretCodec })
   ready = library.load()
   // Keep a corrupt library intact and report the failure through the UI.
   ready.catch((error: Error) => console.error("Unable to load local library:", error.message))
@@ -358,6 +392,23 @@ app.whenReady().then(async () => {
     relaunchAfterInstall: installsThroughPackageManager() ? () => relaunchAfterExit(process.pid, process.execPath, process.argv.slice(1)) : undefined,
     onChange: (state) => broadcast("update:state", state),
   })
+  remote = new RemoteServerManager({
+    dataDir: userData,
+    coversDir,
+    staticDir: path.join(import.meta.dirname, "../dist"),
+    library,
+    enqueue,
+    secretCodec,
+    powerSaveBlocker: {
+      start: () => powerSaveBlocker.start("prevent-app-suspension"),
+      stop: (id) => powerSaveBlocker.stop(id),
+      isStarted: (id) => powerSaveBlocker.isStarted(id),
+    },
+    youtube: { resolve: resolveRemoteYouTube, lives: remoteLives },
+    onPreferencesSaved: (preferences) => broadcast("library:preferences", preferences),
+    onChange: (state) => broadcast("remote:state", state),
+  })
+  ready.then(() => remote?.load()).catch((error: Error) => console.error("Unable to start remote server:", error.message))
   createWindow()
   app.on("activate", () => {
     const win = BrowserWindow.getAllWindows()[0]
@@ -378,8 +429,10 @@ app.on("before-quit", (event) => {
   // Destroying the engine cancels pending saves, which may still queue
   // library imports for files already copied; drain the queue once more.
   lives.stopAll()
+  remoteLives.stopAll()
   watchers?.close()
-  operations.catch(() => {}).then(() => engine?.destroy()).catch(() => {})
+  operations.catch(() => {}).then(() => remote?.close()).catch(() => {})
+    .then(() => engine?.destroy()).catch(() => {})
     .then(() => operations).catch(() => {}).then(() => library?.writes).catch(() => {})
     .finally(() => { quitting = true; app.quit() })
 })

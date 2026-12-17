@@ -47,6 +47,7 @@ const desktop: DesktopApi = {
   onTorrentSaved: subscribe("torrent:saved"),
   onLibraryTracks: subscribe("library:tracks"),
   onLibraryMoved: subscribe("library:moved"),
+  onLibraryPreferences: subscribe("library:preferences"),
   onTorrentProgress: subscribe("torrent:progress"),
   updateState: () => invoke("update:state"),
   checkForUpdate: () => invoke("update:check"),
@@ -54,6 +55,14 @@ const desktop: DesktopApi = {
   installUpdate: () => invoke("update:install"),
   openReleaseNotes: () => invoke("update:release-notes"),
   onUpdateState: subscribe("update:state"),
+  remoteState: () => invoke("remote:state"),
+  updateRemote: (update) => invoke("remote:update", update),
+  clearTranscodeCache: () => invoke("remote:clear-cache"),
+  onRemoteState: subscribe("remote:state"),
+  tailscaleStatus: () => invoke("remote:tailscale-status"),
+  enableTailscaleServe: () => invoke("remote:tailscale-enable"),
+  disableTailscaleServe: () => invoke("remote:tailscale-disable"),
+  openTailscaleUrl: (url) => invoke("remote:tailscale-open-url", url),
 }
 
 contextBridge.exposeInMainWorld("desktop", desktop)

@@ -35,6 +35,53 @@ export type TorrentSaved = { name: string; saved: number; failed: number; cancel
 
 export type YouTubeResolved = { url: string; isLive: boolean }
 
+export type AudioQuality = "original" | "high" | "mobile"
+export type TranscodeCacheStats = { bytes: number; files: number; maxBytes: number }
+
+export type RemoteAccessSettings = {
+  enabled: boolean
+  port: number
+  bindLan: boolean
+  preventSleep: boolean
+  transcodeMaxMb: number
+  passwordSet: boolean
+}
+export type RemoteAccessUpdate = {
+  enabled: boolean
+  port: number
+  bindLan: boolean
+  preventSleep: boolean
+  transcodeMaxMb: number
+  // Omit to keep the current password; send a new string to replace it.
+  password?: string
+}
+export type RemoteAccessState = {
+  settings: RemoteAccessSettings
+  running: boolean
+  host: string
+  port: number
+  urls: string[]
+  tailscaleCommand: string
+  preventingSleep: boolean
+  ffmpegAvailable: boolean
+  cache: TranscodeCacheStats
+  error?: string
+}
+
+export type TailscaleStatus = {
+  installed: boolean
+  running: boolean
+  backendState: string
+  dnsName?: string
+  httpsUrl?: string
+  servingPort?: number
+  servingTarget?: string
+  needsHttpsCert?: boolean
+  actionUrl?: string
+  operatorHint?: string
+  error?: string
+}
+
 // The main process owns the update state, so a download keeps going and stays
 // visible when the settings dialog closes. `current` is the installed version.
 export type UpdateStatus =

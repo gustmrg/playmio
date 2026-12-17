@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react"
 import { Dialog } from "@base-ui/react/dialog"
 import { ChevronDown, Download, Heart, ListMusic, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react"
-import { coverUrl, errorMessage, formatTime, trackArtist, type Track } from "@/library"
+import { coverUrl, errorMessage, formatTime, trackArtist, type AudioQuality, type Track } from "@/library"
 import { trackMediaUrl } from "@/api"
 import { Button } from "@/components/ui/button"
 import { Slider } from "@/components/ui/slider"
@@ -11,6 +11,11 @@ import { YT_DLP_UPDATE_HINT } from "../../shared/messages"
 export type PlayMode = "order" | "repeat" | "one" | "shuffle"
 const modes: PlayMode[] = ["order", "repeat", "one", "shuffle"]
 const labels = { order: "Em ordem", repeat: "Repetir fila", one: "Repetir música", shuffle: "Aleatório" }
+const qualities: { value: AudioQuality; short: string; label: string }[] = [
+  { value: "mobile", short: "128k", label: "Móvel (128k)" },
+  { value: "high", short: "192k", label: "Alta (192k)" },
+  { value: "original", short: "Original", label: "Original" },
+]
 // A live or remote mobile stream that drops is reopened this many times before giving up.
 const LIVE_RETRIES = 3
 const REMOTE_RETRIES = 3
@@ -20,12 +25,13 @@ export type PlayerControls = { toggle: () => void }
 type Props = {
   ref?: Ref<PlayerControls>; onPlayingChange: (playing: boolean) => void
   track: Track | undefined; request: number; liked: boolean; volume: number; mode: PlayMode; torrentStatus?: { progress: number; peers: number }
+  remoteQuality?: AudioQuality; onRemoteQuality?: (quality: AudioQuality) => void
   onVolume: (value: number) => void; onMode: (mode: PlayMode) => void; onLike: () => void
   onNext: (ended?: boolean) => void; onPrevious: () => void; onQueue: () => void
   onStarted: (id: string) => void; onError: (message: string) => void; onSave?: () => void
 }
 
-export function Player({ ref, onPlayingChange, track, request, liked, volume, mode, torrentStatus, onVolume, onMode, onLike, onNext, onPrevious, onQueue, onStarted, onError, onSave }: Props) {
+export function Player({ ref, onPlayingChange, track, request, liked, volume, mode, torrentStatus, remoteQuality, onRemoteQuality, onVolume, onMode, onLike, onNext, onPrevious, onQueue, onStarted, onError, onSave }: Props) {
   const audio = useRef<HTMLAudioElement>(null)
   const [playing, setPlaying] = useState(false)
   const [progress, setProgress] = useState(0)
@@ -56,10 +62,22 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
   // Bumped to resolve the current YouTube track again after it failed.
   const [reload, setReload] = useState(0)
   const isYouTube = track?.source === "youtube"
+  const isDesktopYouTube = isYouTube && Boolean(window.desktop)
+  const isRemoteLive = isYouTube && !window.desktop && Boolean(track?.isLive)
   const isTorrent = track?.source === "torrent"
-  const source = track ? trackMediaUrl(track) : undefined
-  const isRemoteStream = Boolean(!window.desktop && !isYouTube && !isTorrent && source?.startsWith("./media/"))
+  const source = track ? trackMediaUrl(track, remoteQuality ?? "original") : undefined
+  const isRemoteStream = Boolean(!window.desktop && !isTorrent && !isRemoteLive && source?.startsWith("./media/"))
   const trackId = track?.id
+  const lastTrackId = useRef<string | undefined>(undefined)
+  const selectQuality = (next: AudioQuality) => {
+    if (!onRemoteQuality || next === remoteQuality) return
+    const element = audio.current
+    if (element && Number.isFinite(element.currentTime) && element.currentTime > 0 && !live) {
+      resumeAt.current = element.currentTime
+    }
+    onRemoteQuality(next)
+  }
+  const currentQuality = qualities.find((item) => item.value === (remoteQuality ?? "original")) ?? qualities[2]!
   const subtitle = isTorrent
     ? buffering ? "Buscando na rede…" : `Torrent · ${Math.round((torrentStatus?.progress ?? 0) * 100)}% · ${torrentStatus?.peers ?? 0} par(es)`
     : [track && trackArtist(track), track?.album].filter(Boolean).join(" · ") || track?.format
@@ -76,15 +94,17 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     const session = String(Date.now())
     liveSession.current = session
     livePaused.current = false
-    element.src = `playmio://live/${id}?session=${session}`
+    element.src = window.desktop ? `playmio://live/${id}?session=${session}` : `./media/live/${id}?session=${session}`
     element.load()
     void element.play().catch(() => { /* failures arrive as error events */ })
   }
 
-  // Pausing a live asks the main process to stop ffmpeg and end the request;
-  // resuming opens a new one at the live edge. The element keeps its source:
-  // removing it drops the OS media session (macOS Now Playing, MPRIS, SMTC),
-  // and headphones or media keys could no longer resume playback.
+  // Pausing a live stops ffmpeg and ends the request; resuming opens a new
+  // one at the live edge. On desktop the element keeps its source and the
+  // main process stops the session: removing the source drops the OS media
+  // session (macOS Now Playing, MPRIS, SMTC), and headphones or media keys
+  // could no longer resume playback. The remote server has no stop route, so
+  // browser mode still drops the request by removing the source.
   const stopLive = () => {
     const element = audio.current
     if (!element) return
@@ -94,7 +114,12 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     livePaused.current = true
     element.pause()
     const session = liveSession.current
-    if (session) void window.desktop?.stopLive(session).catch(() => { /* the request ends with the next source anyway */ })
+    if (window.desktop) {
+      if (session) void window.desktop.stopLive(session).catch(() => { /* the request ends with the next source anyway */ })
+      return
+    }
+    element.removeAttribute("src")
+    element.load()
   }
 
   const reconnectLive = () => {
@@ -135,10 +160,10 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
       return
     }
     // The failed URL would fail again; ask yt-dlp for a new one.
-    if (isYouTube && trackId && failedStream.current === trackId) { setReload((value) => value + 1); return }
+    if (isDesktopYouTube && trackId && failedStream.current === trackId) { setReload((value) => value + 1); return }
     void element.play().catch((error: DOMException) => {
       if (error.name === "AbortError") return
-      if (isYouTube) failedStream.current = trackId
+      if (isDesktopYouTube) failedStream.current = trackId
       onError(isYouTube ? `Não foi possível reproduzir o stream. Toque de novo para buscar o áudio outra vez. ${YT_DLP_UPDATE_HINT}` : "Não foi possível reproduzir. Verifique se o arquivo existe e se o formato é compatível.")
     })
   }
@@ -154,17 +179,21 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
   useEffect(() => {
     const element = audio.current
     if (!element) return
+    const sameTrack = lastTrackId.current === trackId
+    lastTrackId.current = trackId
     setPlaying(false)
-    setProgress(0)
-    setDuration(0)
-    setBufferedEnd(0)
+    if (!sameTrack) {
+      setProgress(0)
+      setDuration(0)
+      setBufferedEnd(0)
+      resumeAt.current = null
+    }
     setLive(false)
     setConnecting(false)
     liveSession.current = null
     livePaused.current = false
     retries.current = 0
     remoteRetries.current = 0
-    resumeAt.current = null
     window.clearTimeout(retryTimer.current)
     window.clearTimeout(remoteRetryTimer.current)
     if (!trackId) { setNowPlayingOpen(false); element.pause(); element.removeAttribute("src"); element.load(); return }
@@ -178,7 +207,7 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
         onError(isYouTube ? `Não foi possível reproduzir o stream deste vídeo. Ele pode estar indisponível. ${YT_DLP_UPDATE_HINT}` : "Não foi possível reproduzir. Verifique se o arquivo existe e se o formato é compatível.")
       })
     }
-    if (isYouTube) {
+    if (isDesktopYouTube) {
       setResolving(true)
       const fresh = failedStream.current === trackId
       failedStream.current = undefined
@@ -195,6 +224,9 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
         // ended live, private or region-blocked videos.
         onError(errorMessage(error, `Não foi possível obter o áudio deste vídeo do YouTube. Ele pode estar indisponível ou o yt-dlp não está instalado. ${YT_DLP_UPDATE_HINT}`))
       })
+    } else if (isRemoteLive) {
+      setLive(true)
+      openLive(trackId)
     } else if (source) start(source)
     return () => {
       active = false
@@ -203,7 +235,7 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
       element.pause()
     }
     // openLive only touches refs and state setters, so it is not a dependency.
-  }, [trackId, source, isYouTube, request, reload, onError])
+  }, [trackId, source, isDesktopYouTube, isRemoteLive, isYouTube, request, reload, onError])
 
   useEffect(() => { if (audio.current) audio.current.volume = volume }, [volume])
 
@@ -388,7 +420,7 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
         </div>
         : <div className="seek"><span>{formatTime(progress)}</span><Slider max={duration || 1} step={0.1} value={Math.min(progress, duration || 1)} disabled={!track || !duration || resolving} aria-label="Posição da música" onChange={(event) => seekTo(Number(event.target.value))} /><span>{formatTime(duration)}</span></div>}
     </div>
-    <div className="player-right"><Button variant="ghost" size="icon-xs" aria-label={volume === 0 ? "Ativar som" : "Silenciar"} aria-pressed={volume === 0} title={volume === 0 ? "Ativar som (M)" : "Silenciar (M)"} onClick={toggleMute}>{volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}</Button><Slider step={0.01} value={volume} aria-label="Volume" onChange={(event) => onVolume(Number(event.target.value))} /><Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={onQueue}><ListMusic /></Button></div>
+    <div className="player-right">{onRemoteQuality && remoteQuality ? <Button variant="outline" size="xs" className="quality-button" aria-label={`Qualidade do áudio: ${currentQuality.label}`} title={`Qualidade do áudio: ${currentQuality.label}`} onClick={() => selectQuality(qualities[(qualities.findIndex((item) => item.value === remoteQuality) + 1) % qualities.length]!.value)}>{currentQuality.short}</Button> : null}<Button variant="ghost" size="icon-xs" aria-label={volume === 0 ? "Ativar som" : "Silenciar"} aria-pressed={volume === 0} title={volume === 0 ? "Ativar som (M)" : "Silenciar (M)"} onClick={toggleMute}>{volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}</Button><Slider step={0.01} value={volume} aria-label="Volume" onChange={(event) => onVolume(Number(event.target.value))} /><Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={onQueue}><ListMusic /></Button></div>
   </footer>
   <Dialog.Root open={nowPlayingOpen && !!track} onOpenChange={setNowPlayingOpen}>
     <Dialog.Portal>
@@ -420,6 +452,13 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
         <Button variant="ghost" size="icon" aria-label="Próxima música" onClick={() => onNext()}><SkipForward size={28} /></Button>
         <Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={() => { setNowPlayingOpen(false); onQueue() }}><ListMusic size={22} /></Button>
       </div>
+      {onRemoteQuality && remoteQuality ? (
+        <div className="now-playing-quality" role="group" aria-label="Qualidade do áudio">
+          {qualities.map((option) => (
+            <Button key={option.value} size="xs" variant={remoteQuality === option.value ? "secondary" : "ghost"} aria-pressed={remoteQuality === option.value} onClick={() => selectQuality(option.value)}>{option.label}</Button>
+          ))}
+        </div>
+      ) : null}
     </Dialog.Popup> : null}
     </Dialog.Portal>
   </Dialog.Root>
