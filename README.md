@@ -34,6 +34,7 @@ The library starts empty and holds only what you explicitly add.
 - **Torrents via your own indexer:** **Discover** searches your configured **Prowlarr** or **Jackett** (Torznab) instance, streams any track right away, and lets you save the albums or tracks you want to keep into your library.
 - **YouTube videos, playlists & livestreams:** paste links to stream audio resolved on demand through `yt-dlp`. Livestreams play via `ffmpeg` and reconnect automatically if dropped.
 - **Playlists & queue:** build playlists from selected tracks, reorder them, import and export UTF-8 **M3U/M3U8** files, and save the active queue as a playlist.
+- **Mobile & remote streaming:** enable the built-in remote server in **Settings → Remote access** (or deploy the headless Docker server on a Raspberry Pi) to stream your local library and YouTube tracks on iOS/Android over Tailscale HTTPS, with on-demand M4A/AAC transcoding to save mobile data.
 - **Non-destructive by design:** imported audio files are never moved, edited, or deleted. Album and tag edits live in the app only and can be reverted anytime.
 - **Local-first, no telemetry:** your library, playlists, and preferences live in a local JSON file. Network requests happen only for YouTube and for the indexer and torrents you configure.
 

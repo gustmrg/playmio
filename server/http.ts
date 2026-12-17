@@ -55,6 +55,10 @@ export type PlaymioServerOptions = {
   heartbeatMs?: number
   transcoder?: TranscodeCache
   youtube?: RemoteYouTubeOptions
+  // Lets Electron share its single serialized mutation queue with the embedded
+  // HTTP server so remote preference edits never race with desktop IPC writes.
+  enqueue?: <T>(action: () => T | Promise<T>) => Promise<T>
+  onPreferencesSaved?: (preferences: Preferences) => void
 }
 
 export type PlaymioServer = {
@@ -159,17 +163,17 @@ async function serveStatic(res: ServerResponse, staticDir: string, pathname: str
 }
 
 export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServer {
-  const { library, coversDir, staticDir, heartbeatMs = 25_000, transcoder, youtube } = options
+  const { library, coversDir, staticDir, heartbeatMs = 25_000, transcoder, youtube, onPreferencesSaved } = options
   const password = options.password?.trim() || ""
   const sessionSecret = options.sessionSecret || ""
   const sseClients = new Set<ServerResponse>()
   let operations: Promise<unknown> = Promise.resolve()
 
-  const enqueue = <T>(action: () => T | Promise<T>): Promise<T> => {
+  const enqueue = options.enqueue ?? (<T>(action: () => T | Promise<T>): Promise<T> => {
     const operation = operations.catch(() => {}).then(action)
     operations = operation
     return operation
-  }
+  })
 
   const broadcast = <E extends ServerEvent>(event: E, payload: EventChannels[E]) => {
     const message = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`
@@ -246,6 +250,7 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
         return
       }
       await enqueue(() => library.savePreferences(body as Preferences))
+      onPreferencesSaved?.(library.snapshot())
       res.writeHead(204)
       res.end()
       return

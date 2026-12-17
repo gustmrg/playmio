@@ -1,12 +1,13 @@
 import { useState } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { FolderOpen, Loader2, RefreshCw, Settings2, X } from "lucide-react"
+import { FolderOpen, Loader2, RefreshCw, Settings2, Smartphone, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { IndexerSettings } from "@/components/IndexerSettings"
+import { RemoteAccessSettings } from "@/components/RemoteAccessSettings"
 import { UpdateSettings } from "@/components/UpdateSettings"
 import type { DiscoverSettings } from "@/library"
 
-export type SettingsSection = "storage" | "indexer" | "updates"
+export type SettingsSection = "storage" | "remote" | "indexer" | "updates"
 
 export function SettingsDialog({ open, onOpenChange, saveFolder, loaded, onChooseSaveFolder, section, onSectionChange, discover, onSaveDiscover }: {
   section: SettingsSection
@@ -34,10 +35,11 @@ export function SettingsDialog({ open, onOpenChange, saveFolder, loaded, onChoos
       <Dialog.Backdrop className="settings-backdrop" />
       <Dialog.Popup className="settings-dialog">
         <div className="settings-heading"><Dialog.Title>Configurações</Dialog.Title><Dialog.Close render={<Button variant="ghost" size="icon" aria-label="Fechar configurações" />}><X /></Dialog.Close></div>
-        <Dialog.Description className="muted">Gerencie o armazenamento das músicas, a conexão com seu indexador e as atualizações do Playmio.</Dialog.Description>
+        <Dialog.Description className="muted">Gerencie o armazenamento das músicas, o acesso remoto pelo celular, seu indexador e as atualizações do Playmio.</Dialog.Description>
         <div className="settings-layout">
           <nav className="settings-nav" aria-label="Seções das configurações">
             <Button variant="ghost" className={section === "storage" ? "active" : ""} aria-current={section === "storage" ? "page" : undefined} aria-controls="settings-storage" onClick={() => onSectionChange("storage")}><FolderOpen size={16} />Armazenamento</Button>
+            <Button variant="ghost" className={section === "remote" ? "active" : ""} aria-current={section === "remote" ? "page" : undefined} aria-controls="settings-remote" onClick={() => onSectionChange("remote")}><Smartphone size={16} />Acesso remoto</Button>
             <Button variant="ghost" className={section === "indexer" ? "active" : ""} aria-current={section === "indexer" ? "page" : undefined} aria-controls="settings-indexer" onClick={() => onSectionChange("indexer")}><Settings2 size={16} />Indexador</Button>
             <Button variant="ghost" className={section === "updates" ? "active" : ""} aria-current={section === "updates" ? "page" : undefined} aria-controls="settings-updates" onClick={() => onSectionChange("updates")}><RefreshCw size={16} />Atualizações</Button>
           </nav>
@@ -49,6 +51,10 @@ export function SettingsDialog({ open, onOpenChange, saveFolder, loaded, onChoos
           <Button variant="outline" disabled={!window.desktop || !loaded || choosing} onClick={() => void choose()}>{choosing ? <Loader2 className="spin" size={16} /> : <FolderOpen size={16} />}Escolher pasta</Button>
           {error ? <p className="discover-error" role="alert">{error}</p> : null}
           <p className="muted">A pasta escolhida é salva automaticamente neste computador.</p>
+        </section>
+        <section id="settings-remote" hidden={section !== "remote"} className="settings-section" aria-labelledby="remote-heading">
+          <h2 id="remote-heading"><Smartphone size={18} />Acesso remoto</h2>
+          <RemoteAccessSettings />
         </section>
         <section id="settings-indexer" hidden={section !== "indexer"} className="settings-section" aria-labelledby="indexer-heading">
           <h2 id="indexer-heading"><Settings2 size={18} />Indexador de torrents</h2>
