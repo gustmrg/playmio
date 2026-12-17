@@ -224,3 +224,66 @@ test("closing during a retry backoff cancels the pending retry timer", async (t)
   assert.equal(calls.length, 1)
   assert.equal(processes.length, 1)
 })
+
+// Pausing a live keeps the renderer's <audio> loaded, so the OS media
+// session stays available, and stops the stream by its session key instead.
+test("stop closes only the session it names and ends that response", async () => {
+  const { spawn, next } = fakeSpawn()
+  const lives = new LiveStreams({ spawn, ...options })
+  const opened = lives.open(sourceOf({ url: "https://m/1.m3u8", isLive: true }).source, undefined, "100")
+  const ffmpeg = await next()
+  ffmpeg.stdout.write("a")
+  const reader = (await opened).body!.getReader()
+  assert.equal(decoder.decode((await reader.read()).value), "a")
+  lives.stop("99")
+  await tick()
+  assert.equal(ffmpeg.signalCode, null)
+  assert.equal(lives.active, true)
+  lives.stop("100")
+  await tick()
+  assert.equal(ffmpeg.signalCode, "SIGKILL")
+  assert.equal(lives.active, false)
+  assert.equal((await reader.read()).done, true)
+})
+
+test("a stop for an older session leaves the newer one playing", async () => {
+  const { spawn, next } = fakeSpawn()
+  const lives = new LiveStreams({ spawn, ...options })
+  const live = { url: "https://m/1.m3u8", isLive: true }
+  const firstOpen = lives.open(sourceOf(live).source, undefined, "1")
+  ;(await next()).stdout.write("1")
+  await firstOpen
+  const secondOpen = lives.open(sourceOf(live).source, undefined, "2")
+  const second = await next()
+  second.stdout.write("2")
+  await secondOpen
+  lives.stop("1")
+  await tick()
+  assert.equal(second.signalCode, null)
+  assert.equal(lives.active, true)
+})
+
+// The stop IPC and the protocol request travel separately, so a pause right
+// after resuming can reach the main process before its request does.
+test("a stop that arrives before its request makes that request answer 499 without ffmpeg", async () => {
+  const { spawn, processes } = fakeSpawn()
+  const lives = new LiveStreams({ spawn, ...options })
+  const { source, calls } = sourceOf({ url: "https://m/1.m3u8", isLive: true })
+  lives.stop("7")
+  const response = await lives.open(source, undefined, "7")
+  assert.equal(response.status, 499)
+  assert.equal(calls.length, 0)
+  assert.equal(processes.length, 0)
+})
+
+test("a stop while waiting for the first bytes answers 499 and kills ffmpeg", async () => {
+  const { spawn, next } = fakeSpawn()
+  const lives = new LiveStreams({ spawn, ...options })
+  const opened = lives.open(sourceOf({ url: "https://m/1.m3u8", isLive: true }).source, undefined, "8")
+  const ffmpeg = await next()
+  lives.stop("8")
+  const response = await opened
+  assert.equal(response.status, 499)
+  await tick()
+  assert.equal(ffmpeg.signalCode, "SIGKILL")
+})

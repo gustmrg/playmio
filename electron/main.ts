@@ -232,6 +232,13 @@ handleConcurrent("youtube:resolve", async (_win, id, fresh) => {
   return resolved
 })
 
+// Session keys are the renderer's Date.now() values in playmio://live URLs.
+const LIVE_SESSION = /^\d{1,16}$/
+handleConcurrent("youtube:stop-live", (_win, session) => {
+  if (typeof session !== "string" || !LIVE_SESSION.test(session)) throw new Error("Sessão de transmissão inválida.")
+  lives.stop(session)
+})
+
 // Discover: search the user-configured Prowlarr or Torznab endpoint.
 handleConcurrent("discover:search", (_win, query) => searchDiscover(library.preferences.discover, query))
 handleConcurrent("discover:test", (_win, settings) => testDiscover(cleanDiscoverSettings(settings ?? library.preferences.discover)))
@@ -371,7 +378,8 @@ app.whenReady().then(async () => {
         const id = url.pathname.slice(1)
         if (!/^[a-f0-9]{64}$/.test(id) || request.method !== "GET") return new Response(null, { status: 403 })
         if (library.tracks.get(id)?.source !== "youtube") return new Response(null, { status: 404 })
-        return lives.open((fresh) => resolveYouTube(id, fresh), request.signal)
+        const session = url.searchParams.get("session")
+        return lives.open((fresh) => resolveYouTube(id, fresh), request.signal, session && LIVE_SESSION.test(session) ? session : undefined)
       }
       return audioResponse(request, library, engine)
     } catch { return new Response(null, { status: 404 }) }
