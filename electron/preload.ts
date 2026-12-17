@@ -58,6 +58,10 @@ const desktop: DesktopApi = {
   updateRemote: (update) => invoke("remote:update", update),
   clearTranscodeCache: () => invoke("remote:clear-cache"),
   onRemoteState: subscribe("remote:state"),
+  tailscaleStatus: () => invoke("remote:tailscale-status"),
+  enableTailscaleServe: () => invoke("remote:tailscale-enable"),
+  disableTailscaleServe: () => invoke("remote:tailscale-disable"),
+  openTailscaleUrl: (url) => invoke("remote:tailscale-open-url", url),
 }
 
 contextBridge.exposeInMainWorld("desktop", desktop)

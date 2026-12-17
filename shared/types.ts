@@ -68,6 +68,20 @@ export type RemoteAccessState = {
   error?: string
 }
 
+export type TailscaleStatus = {
+  installed: boolean
+  running: boolean
+  backendState: string
+  dnsName?: string
+  httpsUrl?: string
+  servingPort?: number
+  servingTarget?: string
+  needsHttpsCert?: boolean
+  actionUrl?: string
+  operatorHint?: string
+  error?: string
+}
+
 // The main process owns the update state, so a download keeps going and stays
 // visible when the settings dialog closes. `current` is the installed version.
 export type UpdateStatus =
