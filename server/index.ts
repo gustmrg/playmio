@@ -1,6 +1,7 @@
 import path from "node:path"
 import { LocalLibrary } from "../electron/library.ts"
 import { FolderWatchers } from "../electron/folders.ts"
+import { DEFAULT_MAX_CACHE_BYTES, TranscodeCache } from "../electron/transcode.ts"
 import { loadOrCreateSessionSecret } from "./auth.ts"
 import { createPlaymioServer } from "./http.ts"
 
@@ -28,11 +29,17 @@ async function main() {
   const musicDirs = parseMusicDirs(process.env.PLAYMIO_MUSIC_DIRS)
   const password = process.env.PLAYMIO_PASSWORD?.trim() || ""
   const sessionSecret = password ? await loadOrCreateSessionSecret(dataDir, process.env.PLAYMIO_SESSION_SECRET) : ""
+  const transcodeMaxMbRaw = process.env.PLAYMIO_TRANSCODE_MAX_MB
+  const transcodeMaxBytes = transcodeMaxMbRaw !== undefined && Number.isFinite(Number(transcodeMaxMbRaw))
+    ? Math.max(0, Number(transcodeMaxMbRaw)) * 1024 * 1024
+    : DEFAULT_MAX_CACHE_BYTES
+  const transcodeCacheDir = path.resolve(process.env.PLAYMIO_TRANSCODE_CACHE_DIR || path.join(dataDir, "transcode-cache"))
+  const transcoder = transcodeMaxBytes > 0 ? new TranscodeCache({ cacheDir: transcodeCacheDir, maxBytes: transcodeMaxBytes }) : undefined
 
   const library = new LocalLibrary(path.join(dataDir, "library.json"), { coversDir })
   await library.load()
 
-  const playmio = createPlaymioServer({ library, coversDir, staticDir, password, sessionSecret })
+  const playmio = createPlaymioServer({ library, coversDir, staticDir, password, sessionSecret, transcoder })
 
   // Index configured music directories on startup and keep them watched.
   for (const dir of musicDirs) {
@@ -65,6 +72,7 @@ async function main() {
   const shutdown = () => {
     if (closing) return
     closing = true
+    transcoder?.stopAll()
     watchers.close()
     void playmio.close().finally(() => process.exit(0))
   }

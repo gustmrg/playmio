@@ -13,8 +13,8 @@ import { TagEditor } from "@/components/TagEditor"
 import { QueueSheet } from "@/components/QueueSheet"
 import { YoutubeImportSheet } from "@/components/YoutubeImportSheet"
 import { PlaylistEditorSheet } from "@/components/PlaylistEditorSheet"
-import { detectRemoteServer, loadRemoteLibrary, logoutRemote, saveRemotePreferences, subscribeRemoteEvents, type AppMode, type AuthStatus } from "@/api"
-import { albumKey, applyTagEdit, audioAccept, audioExtensions, buildAlbums, emptyLibrary, errorMessage, filterTracks, folderName, normalize, remapTrackIds, type ImportResult, type Library, type Playlist, type Preferences, type TagEdit, type TorrentProgress, type TorrentSaved, type Track } from "@/library"
+import { detectRemoteServer, getRemoteQuality, loadRemoteLibrary, logoutRemote, saveRemotePreferences, setRemoteQuality, subscribeRemoteEvents, type AppMode, type AuthStatus } from "@/api"
+import { albumKey, applyTagEdit, audioAccept, audioExtensions, buildAlbums, emptyLibrary, errorMessage, filterTracks, folderName, normalize, remapTrackIds, type AudioQuality, type ImportResult, type Library, type Playlist, type Preferences, type TagEdit, type TorrentProgress, type TorrentSaved, type Track } from "@/library"
 
 type View = "library" | "albums" | "folders" | "playlists" | "liked" | "recent" | "discover"
 const navigationGroups = [
@@ -49,6 +49,11 @@ export default function App() {
   const [queue, setQueue] = useState<string[]>([])
   const [selection, setSelection] = useState({ id: "", request: 0 })
   const [mode, setMode] = useState<PlayMode>("order")
+  const [remoteQuality, setRemoteQualityState] = useState<AudioQuality>(() => getRemoteQuality())
+  const changeRemoteQuality = useCallback((quality: AudioQuality) => {
+    setRemoteQualityState(quality)
+    setRemoteQuality(quality)
+  }, [])
   const playerControls = useRef<PlayerControls>(null)
   const [playing, setPlaying] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -484,7 +489,7 @@ export default function App() {
       </section>
     </main>
     {settingsOpen ? <SettingsDialog section={settingsSection} onSectionChange={setSettingsSection} discover={discover} onSaveDiscover={(discover) => setLibrary((value) => ({ ...value, discover }))} open={settingsOpen} onOpenChange={setSettingsOpen} saveFolder={library.saveFolder} loaded={loaded} onChooseSaveFolder={chooseSaveFolder} /> : null}
-    <Player ref={playerControls} onPlayingChange={setPlaying} track={trackMap.get(selection.id)} request={selection.request} liked={likedIds.has(selection.id)} volume={volume} mode={mode} torrentStatus={(() => { const track = trackMap.get(selection.id); return track?.source === "torrent" && track.infoHash ? torrentProgress.get(track.infoHash) : undefined })()} onVolume={(value) => setLibrary((previous) => ({ ...previous, volume: value }))} onMode={setMode} onLike={() => toggleLike(selection.id)} onNext={next} onPrevious={() => { if (queue.length) play(queue[(queue.indexOf(selection.id) - 1 + queue.length) % queue.length]) }} onQueue={() => setQueueOpen(true)} onStarted={started} onError={notify} onSave={() => void saveCurrentTorrentTrack()} />
+    <Player ref={playerControls} onPlayingChange={setPlaying} track={trackMap.get(selection.id)} request={selection.request} liked={likedIds.has(selection.id)} volume={volume} mode={mode} remoteQuality={appMode === "remote" ? remoteQuality : undefined} onRemoteQuality={appMode === "remote" ? changeRemoteQuality : undefined} torrentStatus={(() => { const track = trackMap.get(selection.id); return track?.source === "torrent" && track.infoHash ? torrentProgress.get(track.infoHash) : undefined })()} onVolume={(value) => setLibrary((previous) => ({ ...previous, volume: value }))} onMode={setMode} onLike={() => toggleLike(selection.id)} onNext={next} onPrevious={() => { if (queue.length) play(queue[(queue.indexOf(selection.id) - 1 + queue.length) % queue.length]) }} onQueue={() => setQueueOpen(true)} onStarted={started} onError={notify} onSave={() => void saveCurrentTorrentTrack()} />
     <nav className="mobile-nav" aria-label="Navegação móvel">
       {([
         { id: "library", label: "Biblioteca", icon: LibraryIcon },
