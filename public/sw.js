@@ -24,8 +24,8 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
 
-  // Never intercept API calls, SSE streams, or byte-range media requests.
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/media/") || url.pathname === "/health") return
+  // Never intercept API calls, OpenSubsonic REST calls, SSE streams, or byte-range media requests.
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/media/") || url.pathname.startsWith("/rest/") || url.pathname === "/health") return
 
   if (request.mode === "navigate") {
     event.respondWith(
