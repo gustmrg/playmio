@@ -1,7 +1,9 @@
 import path from "node:path"
 import { LocalLibrary } from "../electron/library.ts"
 import { FolderWatchers } from "../electron/folders.ts"
+import { LiveStreams } from "../electron/live.ts"
 import { DEFAULT_MAX_CACHE_BYTES, TranscodeCache } from "../electron/transcode.ts"
+import { COMPATIBLE_STREAM_FORMAT, createYouTubeResolver, resolveStream } from "../electron/youtube.ts"
 import { loadOrCreateSessionSecret } from "./auth.ts"
 import { createPlaymioServer } from "./http.ts"
 
@@ -39,7 +41,29 @@ async function main() {
   const library = new LocalLibrary(path.join(dataDir, "library.json"), { coversDir })
   await library.load()
 
-  const playmio = createPlaymioServer({ library, coversDir, staticDir, password, sessionSecret, transcoder })
+  const lives = new LiveStreams()
+  let playmioRef: ReturnType<typeof createPlaymioServer> | undefined
+  const resolveYouTube = createYouTubeResolver({
+    getTrack: (id) => library.tracks.get(id),
+    resolve: (url) => resolveStream(url, COMPATIBLE_STREAM_FORMAT),
+    onLiveChange: (id, isLive) => {
+      if (!playmioRef) return
+      void playmioRef.enqueue(async () => {
+        if (await library.setLive(id, isLive)) playmioRef?.broadcast("library:tracks", library.snapshot().tracks)
+      }).catch(() => {})
+    },
+  })
+
+  const playmio = createPlaymioServer({
+    library,
+    coversDir,
+    staticDir,
+    password,
+    sessionSecret,
+    transcoder,
+    youtube: { resolve: resolveYouTube, lives },
+  })
+  playmioRef = playmio
 
   // Index configured music directories on startup and keep them watched.
   for (const dir of musicDirs) {
@@ -72,6 +96,7 @@ async function main() {
   const shutdown = () => {
     if (closing) return
     closing = true
+    lives.stopAll()
     transcoder?.stopAll()
     watchers.close()
     void playmio.close().finally(() => process.exit(0))

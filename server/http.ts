@@ -5,12 +5,13 @@ import path from "node:path"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import type { ReadableStream as NodeReadableStream } from "node:stream/web"
-import type { Preferences } from "../shared/types.ts"
+import type { Preferences, YouTubeResolved } from "../shared/types.ts"
 import type { EventChannels } from "../shared/ipc.ts"
 import { audioResponse, fileAudioResponse } from "../electron/audio.ts"
 import { coverResponse } from "../electron/metadata.ts"
 import type { LocalLibrary } from "../electron/library.ts"
 import { isWithin } from "../electron/library.ts"
+import type { LiveStreams } from "../electron/live.ts"
 import { parseAudioQuality, type TranscodeCache } from "../electron/transcode.ts"
 import { clearSessionCookie, createSessionCookie, isAuthenticated, verifyPassword } from "./auth.ts"
 
@@ -39,6 +40,12 @@ const NO_CACHE_FILES = new Set(["index.html", "sw.js", "manifest.webmanifest"])
 
 export type ServerEvent = "library:tracks" | "library:moved"
 
+export type RemoteYouTubeOptions = {
+  resolve: (id: string, fresh?: boolean) => Promise<YouTubeResolved>
+  lives?: LiveStreams
+  fetch?: typeof fetch
+}
+
 export type PlaymioServerOptions = {
   library: LocalLibrary
   coversDir: string
@@ -47,6 +54,7 @@ export type PlaymioServerOptions = {
   sessionSecret?: string
   heartbeatMs?: number
   transcoder?: TranscodeCache
+  youtube?: RemoteYouTubeOptions
 }
 
 export type PlaymioServer = {
@@ -151,7 +159,7 @@ async function serveStatic(res: ServerResponse, staticDir: string, pathname: str
 }
 
 export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServer {
-  const { library, coversDir, staticDir, heartbeatMs = 25_000, transcoder } = options
+  const { library, coversDir, staticDir, heartbeatMs = 25_000, transcoder, youtube } = options
   const password = options.password?.trim() || ""
   const sessionSecret = options.sessionSecret || ""
   const sseClients = new Set<ServerResponse>()
@@ -295,6 +303,95 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
       }
       const response = await audioResponse(webReq, library)
       await sendWebResponse(res, response, method === "HEAD")
+      return
+    }
+
+    if (pathname.startsWith("/media/live/") && (method === "GET" || method === "HEAD")) {
+      const id = pathname.slice("/media/live/".length)
+      if (!/^[a-f0-9]{64}$/.test(id)) { res.writeHead(403); res.end(); return }
+      if (library.tracks.get(id)?.source !== "youtube") { res.writeHead(404); res.end(); return }
+      if (!youtube?.lives) { sendJson(res, 503, { error: "Transmissões ao vivo do YouTube não estão habilitadas neste servidor." }); return }
+      if (method === "HEAD") {
+        res.writeHead(200, { "Content-Type": "audio/aac", "Cache-Control": "no-store" })
+        res.end()
+        return
+      }
+      const controller = new AbortController()
+      res.on("close", () => { if (!res.writableEnded) controller.abort() })
+      const response = await youtube.lives.open((fresh) => youtube.resolve(id, fresh), controller.signal)
+      await sendWebResponse(res, response, false)
+      return
+    }
+
+    if (pathname.startsWith("/media/youtube/") && (method === "GET" || method === "HEAD")) {
+      const id = pathname.slice("/media/youtube/".length)
+      if (!/^[a-f0-9]{64}$/.test(id)) { res.writeHead(403); res.end(); return }
+      if (library.tracks.get(id)?.source !== "youtube") { res.writeHead(404); res.end(); return }
+      if (!youtube) { sendJson(res, 503, { error: "Reprodução do YouTube não está habilitada neste servidor." }); return }
+      const controller = new AbortController()
+      res.on("close", () => { if (!res.writableEnded) controller.abort() })
+      let resolved: YouTubeResolved
+      try {
+        resolved = await youtube.resolve(id, false)
+      } catch (error) {
+        sendJson(res, 502, { error: error instanceof Error ? error.message : "Não foi possível obter o áudio deste vídeo." })
+        return
+      }
+      if (resolved.isLive) {
+        if (!youtube.lives) { sendJson(res, 503, { error: "Transmissões ao vivo do YouTube não estão habilitadas neste servidor." }); return }
+        if (method === "HEAD") {
+          res.writeHead(200, { "Content-Type": "audio/aac", "Cache-Control": "no-store" })
+          res.end()
+          return
+        }
+        const response = await youtube.lives.open((fresh) => youtube.resolve(id, fresh), controller.signal)
+        await sendWebResponse(res, response, false)
+        return
+      }
+      const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : undefined
+      const reqHeaders = new Headers()
+      if (rangeHeader) reqHeaders.set("range", rangeHeader)
+      const webReq = new Request(`http://track/${id}`, { method, headers: reqHeaders })
+      const quality = parseAudioQuality(url.searchParams.get("quality"))
+      if (quality !== "original" && transcoder) {
+        const transcodeOnce = async (streamUrl: string) =>
+          transcoder.resolveUrl({ key: `youtube:${id}`, url: streamUrl, quality })
+        try {
+          let result
+          try {
+            result = await transcodeOnce(resolved.url)
+          } catch (firstError) {
+            if ((firstError as NodeJS.ErrnoException | null)?.code === "ENOENT") throw firstError
+            // A cached Googlevideo URL may have expired; re-resolve once before giving up.
+            resolved = await youtube.resolve(id, true)
+            result = await transcodeOnce(resolved.url)
+          }
+          const response = await fileAudioResponse(webReq, result.filePath, result.contentType)
+          response.headers.set("X-Playmio-Transcode", "transcoded")
+          await sendWebResponse(res, response, method === "HEAD")
+          return
+        } catch (error) {
+          console.error(`YouTube transcode failed for ${id}:`, error instanceof Error ? error.message : String(error))
+          // Fall through to upstream proxy if ffmpeg is missing or failed.
+        }
+      }
+      const fetchUpstream = youtube.fetch ?? fetch
+      const proxyHeaders: Record<string, string> = {}
+      if (rangeHeader) proxyHeaders.range = rangeHeader
+      let upstream = await fetchUpstream(resolved.url, { method, headers: proxyHeaders, signal: controller.signal })
+      if (upstream.status === 403 || upstream.status === 410) {
+        await upstream.body?.cancel().catch(() => {})
+        resolved = await youtube.resolve(id, true)
+        upstream = await fetchUpstream(resolved.url, { method, headers: proxyHeaders, signal: controller.signal })
+      }
+      const outHeaders = new Headers({ "Cache-Control": "no-store" })
+      for (const name of ["content-type", "content-length", "content-range", "accept-ranges"]) {
+        const value = upstream.headers.get(name)
+        if (value) outHeaders.set(name, value)
+      }
+      if (!outHeaders.has("content-type")) outHeaders.set("content-type", "audio/mp4")
+      const proxied = new Response(method === "HEAD" ? null : upstream.body, { status: upstream.status, headers: outHeaders })
+      await sendWebResponse(res, proxied, method === "HEAD")
       return
     }
 

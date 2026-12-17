@@ -53,6 +53,12 @@ Playmio includes a headless Node.js server (`server/index.ts`) that serves your 
 
 Remote clients can switch between **Móvel (128k)**, **Alta (192k)**, and **Original** in the player (mobile browsers default to `128k`). When transcoding is requested, the server uses `ffmpeg` to produce a faststart M4A/AAC file (`audio/mp4`) in a temporary LRU cache so iOS Safari gets full byte-range seeking and significantly lower mobile data usage for FLAC, WAV, OGG, Opus, and high-bitrate files. Files that are already iOS-compatible (MP3/M4A/AAC) at or below the target bitrate are served without re-encoding.
 
+## YouTube tracks and livestreams
+
+When `yt-dlp` and `ffmpeg` are installed on the host (included in the Docker image), YouTube tracks in your library also play on mobile clients:
+- Regular videos stream via `/media/youtube/:id` (proxied with `Range` support for `Original`, or transcoded into the faststart M4A cache for `Móvel`/`Alta` to guarantee iOS compatibility and avoid IP-bound stream URLs).
+- Livestreams stream via `/media/live/:id` as raw ADTS AAC remuxed by `ffmpeg`, stopping the `ffmpeg` process as soon as playback is paused or disconnected.
+
 ## Running locally without Docker
 
 ```bash

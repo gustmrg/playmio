@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { matchYouTubeUrl, parseYouTubeLinks, parseMetadata, parseResolved, isLiveInfo, describeYouTube, describeYtDlpError, isYouTubeTrackPath, MAX_PLAYLIST_ENTRIES, STREAM_FORMAT } from "./youtube.ts"
+import { matchYouTubeUrl, parseYouTubeLinks, parseMetadata, parseResolved, isLiveInfo, describeYouTube, describeYtDlpError, isYouTubeTrackPath, createYouTubeResolver, MAX_PLAYLIST_ENTRIES, STREAM_FORMAT, COMPATIBLE_STREAM_FORMAT } from "./youtube.ts"
 import { YT_DLP_UPDATE_HINT } from "../shared/messages.ts"
 
 test("recognizes watch, shorts, live, embed, music, and playlist links and canonicalizes them", () => {
@@ -151,4 +151,42 @@ test("suggests updating yt-dlp for errors it does not recognize", () => {
   const message = describeYtDlpError("ERROR: [youtube] abc: Requested format is not available")
   assert.ok(message.startsWith("ERROR: [youtube] abc: Requested format is not available"))
   assert.ok(message.endsWith(YT_DLP_UPDATE_HINT))
+})
+
+test("createYouTubeResolver caches within TTL, deduplicates concurrent calls, and supports fresh bypass", async () => {
+  assert.match(COMPATIBLE_STREAM_FORMAT, /m4a/)
+  const track = describeYouTube("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Song", "Channel")
+  let calls = 0
+  let clock = 1000
+  const liveChanges: [string, boolean][] = []
+  const resolver = createYouTubeResolver({
+    getTrack: (id) => (id === track.id ? track : undefined),
+    resolve: async () => {
+      calls++
+      await new Promise((resolve) => setImmediate(resolve))
+      return { url: `https://video.example/stream-${calls}`, isLive: calls > 1 }
+    },
+    onLiveChange: (id, isLive) => liveChanges.push([id, isLive]),
+    ttlMs: 10_000,
+    now: () => clock,
+  })
+
+  const [a, b] = await Promise.all([resolver(track.id), resolver(track.id)])
+  assert.equal(calls, 1)
+  assert.deepEqual(a, { url: "https://video.example/stream-1", isLive: false })
+  assert.deepEqual(b, a)
+
+  // Within TTL hits cache.
+  clock += 5_000
+  assert.equal((await resolver(track.id)).url, "https://video.example/stream-1")
+  assert.equal(calls, 1)
+
+  // fresh=true bypasses cache and updates live status.
+  const refreshed = await resolver(track.id, true)
+  assert.equal(calls, 2)
+  assert.deepEqual(refreshed, { url: "https://video.example/stream-2", isLive: true })
+  assert.deepEqual(liveChanges, [[track.id, false], [track.id, true]])
+
+  // Unknown track throws.
+  await assert.rejects(() => resolver("0".repeat(64)), /não está mais na biblioteca/)
 })

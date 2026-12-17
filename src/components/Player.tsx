@@ -59,9 +59,11 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
   // Bumped to resolve the current YouTube track again after it failed.
   const [reload, setReload] = useState(0)
   const isYouTube = track?.source === "youtube"
+  const isDesktopYouTube = isYouTube && Boolean(window.desktop)
+  const isRemoteLive = isYouTube && !window.desktop && Boolean(track?.isLive)
   const isTorrent = track?.source === "torrent"
   const source = track ? trackMediaUrl(track, remoteQuality ?? "original") : undefined
-  const isRemoteStream = Boolean(!window.desktop && !isYouTube && !isTorrent && source?.startsWith("./media/"))
+  const isRemoteStream = Boolean(!window.desktop && !isTorrent && !isRemoteLive && source?.startsWith("./media/"))
   const trackId = track?.id
   const lastTrackId = useRef<string | undefined>(undefined)
   const selectQuality = (next: AudioQuality) => {
@@ -86,7 +88,7 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     setConnecting(true)
     setProgress(0)
     setBufferedEnd(0)
-    element.src = `playmio://live/${id}?session=${Date.now()}`
+    element.src = window.desktop ? `playmio://live/${id}?session=${Date.now()}` : `./media/live/${id}?session=${Date.now()}`
     element.load()
     void element.play().catch(() => { /* failures arrive as error events */ })
   }
@@ -138,10 +140,10 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     if (!element) return
     if (live && trackId && !element.getAttribute("src")) { retries.current = 0; openLive(trackId); return }
     // The failed URL would fail again; ask yt-dlp for a new one.
-    if (isYouTube && trackId && failedStream.current === trackId) { setReload((value) => value + 1); return }
+    if (isDesktopYouTube && trackId && failedStream.current === trackId) { setReload((value) => value + 1); return }
     void element.play().catch((error: DOMException) => {
       if (error.name === "AbortError") return
-      if (isYouTube) failedStream.current = trackId
+      if (isDesktopYouTube) failedStream.current = trackId
       onError(isYouTube ? `Não foi possível reproduzir o stream. Toque de novo para buscar o áudio outra vez. ${YT_DLP_UPDATE_HINT}` : "Não foi possível reproduzir. Verifique se o arquivo existe e se o formato é compatível.")
     })
   }
@@ -183,7 +185,7 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
         onError(isYouTube ? `Não foi possível reproduzir o stream deste vídeo. Ele pode estar indisponível. ${YT_DLP_UPDATE_HINT}` : "Não foi possível reproduzir. Verifique se o arquivo existe e se o formato é compatível.")
       })
     }
-    if (isYouTube) {
+    if (isDesktopYouTube) {
       setResolving(true)
       const fresh = failedStream.current === trackId
       failedStream.current = undefined
@@ -200,6 +202,9 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
         // ended live, private or region-blocked videos.
         onError(errorMessage(error, `Não foi possível obter o áudio deste vídeo do YouTube. Ele pode estar indisponível ou o yt-dlp não está instalado. ${YT_DLP_UPDATE_HINT}`))
       })
+    } else if (isRemoteLive) {
+      setLive(true)
+      openLive(trackId)
     } else if (source) start(source)
     return () => {
       active = false
@@ -208,7 +213,7 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
       element.pause()
     }
     // openLive only touches refs and state setters, so it is not a dependency.
-  }, [trackId, source, isYouTube, request, reload, onError])
+  }, [trackId, source, isDesktopYouTube, isRemoteLive, isYouTube, request, reload, onError])
 
   useEffect(() => { if (audio.current) audio.current.volume = volume }, [volume])
 
