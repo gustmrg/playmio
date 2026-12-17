@@ -1,6 +1,13 @@
-# Self-hosting on Raspberry Pi (Tailscale + Docker)
+# Remote Access & Self-hosting (Desktop, Raspberry Pi, Tailscale)
 
-Playmio includes a headless Node.js server (`server/index.ts`) that serves your local music library and the web/PWA interface over HTTP, reusing the same library format, watched folders, and byte-range audio streaming as the desktop app.
+Playmio can stream your library to your phone in two ways using the exact same HTTP/PWA server:
+
+1. **From the Desktop app (easiest):** Open **Settings → Remote access** (`Configurações → Acesso remoto`), set a password, enable the server (keep the default `127.0.0.1` bind for Tailscale), and run the shown `tailscale serve --bg 3847` command on your computer. Optionally keep **Prevent sleep** enabled so your PC stays awake while you are away.
+2. **From a headless Raspberry Pi / Linux server (24/7):** Run `server/index.ts` directly or with Docker Compose as described below. Because both modes share the same library format and HTTP API, you can start on your desktop and move your library to a Raspberry Pi later.
+
+## Self-hosting on Raspberry Pi (Tailscale + Docker)
+
+Playmio includes a headless Node.js server (`server/index.ts`) that serves your local music library, YouTube tracks, and the web/PWA interface over HTTP, reusing the same library format, watched folders, transcoding cache, and byte-range audio streaming as the desktop app.
 
 ## Prerequisites
 

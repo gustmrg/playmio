@@ -144,6 +144,17 @@ export default function App() {
     })
   }, [])
 
+  // Sync playlists, favorites, and tag edits saved by a connected mobile client
+  // without re-triggering a redundant desktop preferences save.
+  useEffect(() => {
+    const subscribe = window.desktop?.onLibraryPreferences
+    if (!subscribe) return
+    return subscribe((preferences) => {
+      skipInitialPreferencesSave.current = true
+      setLibrary((value) => ({ ...value, ...preferences }))
+    })
+  }, [])
+
   // Subscribe to watched-folder updates over SSE when connected to a Playmio server.
   useEffect(() => {
     if (appMode !== "remote" || !auth.authenticated) return

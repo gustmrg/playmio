@@ -46,6 +46,7 @@ const desktop: DesktopApi = {
   onTorrentSaved: subscribe("torrent:saved"),
   onLibraryTracks: subscribe("library:tracks"),
   onLibraryMoved: subscribe("library:moved"),
+  onLibraryPreferences: subscribe("library:preferences"),
   onTorrentProgress: subscribe("torrent:progress"),
   updateState: () => invoke("update:state"),
   checkForUpdate: () => invoke("update:check"),
@@ -53,6 +54,10 @@ const desktop: DesktopApi = {
   installUpdate: () => invoke("update:install"),
   openReleaseNotes: () => invoke("update:release-notes"),
   onUpdateState: subscribe("update:state"),
+  remoteState: () => invoke("remote:state"),
+  updateRemote: (update) => invoke("remote:update", update),
+  clearTranscodeCache: () => invoke("remote:clear-cache"),
+  onRemoteState: subscribe("remote:state"),
 }
 
 contextBridge.exposeInMainWorld("desktop", desktop)
