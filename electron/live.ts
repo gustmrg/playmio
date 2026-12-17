@@ -63,6 +63,8 @@ const isMissing = (error: unknown) => (error as NodeJS.ErrnoException | null)?.c
 // fresh manifest continues the same audio stream without a new request.
 class LiveSession {
   closed = false
+  // Set when the renderer paused this session through LiveStreams.stop().
+  stopped = false
   private child: ChildProcess | null = null
   private cancelRetry: (() => void) | null = null
   private controller!: ReadableStreamDefaultController<Uint8Array>
@@ -73,10 +75,12 @@ class LiveSession {
   readonly body: ReadableStream<Uint8Array>
   private readonly source: LiveSource
   private readonly options: Required<LiveOptions>
+  readonly key: string | undefined
 
-  constructor(source: LiveSource, options: Required<LiveOptions>) {
+  constructor(source: LiveSource, options: Required<LiveOptions>, key?: string) {
     this.source = source
     this.options = options
+    this.key = key
     this.firstBytes = new Promise<void>((resolve, reject) => {
       this.settleFirst = (error) => error ? reject(error) : resolve()
     })
@@ -176,11 +180,16 @@ class LiveSession {
   }
 }
 
+// Sessions stopped before their request arrived; bounded because stops for
+// sessions that already ended also land here.
+const STOPPED_KEYS = 16
+
 // Serves lives one at a time: opening a stream closes the previous one, so
-// switching tracks or pausing (which drops the request) never leaves an
+// switching tracks, pausing (stop) or dropping the request never leaves an
 // ffmpeg process behind.
 export class LiveStreams {
   private current: LiveSession | null = null
+  private readonly stoppedKeys = new Set<string>()
   private readonly options: Required<LiveOptions>
 
   constructor(options: LiveOptions = {}) {
@@ -195,10 +204,13 @@ export class LiveStreams {
 
   get active(): boolean { return this.current !== null && !this.current.closed }
 
-  async open(source: LiveSource, signal?: AbortSignal): Promise<Response> {
-    if (signal?.aborted) return new Response("A transmissão foi encerrada.", { status: 499, headers: { "Content-Type": "text/plain; charset=utf-8" } })
+  // `key` names the renderer's session (the ?session= of its URL), so a
+  // pause can stop exactly that stream with stop().
+  async open(source: LiveSource, signal?: AbortSignal, key?: string): Promise<Response> {
+    const stoppedEarly = key !== undefined && this.stoppedKeys.delete(key)
+    if (signal?.aborted || stoppedEarly) return new Response("A transmissão foi encerrada.", { status: 499, headers: { "Content-Type": "text/plain; charset=utf-8" } })
     this.current?.close()
-    const session = new LiveSession(source, this.options)
+    const session = new LiveSession(source, this.options, key)
     this.current = session
     signal?.addEventListener("abort", () => session.close(), { once: true })
     void session.run(false)
@@ -206,13 +218,30 @@ export class LiveStreams {
     try {
       await session.firstBytes
     } catch (error) {
-      const status = error instanceof LiveError ? (error.status === 499 && !signal?.aborted ? 504 : error.status) : 500
+      // A close nobody asked for is the first-byte timeout.
+      const status = error instanceof LiveError ? (error.status === 499 && !signal?.aborted && !session.stopped ? 504 : error.status) : 500
       return new Response(error instanceof Error ? error.message : null, { status, headers: { "Content-Type": "text/plain; charset=utf-8" } })
     } finally {
       clearTimeout(timeout)
     }
     // No Content-Length and no ranges: a live has no size and cannot seek.
     return new Response(session.body, { status: 200, headers: { "Content-Type": "audio/aac", "Cache-Control": "no-store" } })
+  }
+
+  // Pausing a live keeps the renderer's <audio> loaded, because removing its
+  // source drops the OS media session (macOS Now Playing, MPRIS, SMTC) and
+  // headphone or media-key "play" would no longer reach the app. The stream
+  // still ends here: ffmpeg stops and the response finishes normally.
+  stop(key: string) {
+    const current = this.current
+    if (current && current.key === key) {
+      current.stopped = true
+      current.close()
+      this.current = null
+      return
+    }
+    this.stoppedKeys.add(key)
+    if (this.stoppedKeys.size > STOPPED_KEYS) this.stoppedKeys.delete(this.stoppedKeys.values().next().value!)
   }
 
   stopAll() {

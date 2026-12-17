@@ -39,6 +39,9 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
   const [connecting, setConnecting] = useState(false)
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false)
   const retries = useRef(0)
+  // The ?session= of the open live request, and whether the user paused it.
+  const liveSession = useRef<string | null>(null)
+  const livePaused = useRef(false)
   const retryTimer = useRef<number | undefined>(undefined)
   const resumeAt = useRef<number | null>(null)
   const remoteRetries = useRef(0)
@@ -70,22 +73,28 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     setConnecting(true)
     setProgress(0)
     setBufferedEnd(0)
-    element.src = `playmio://live/${id}?session=${Date.now()}`
+    const session = String(Date.now())
+    liveSession.current = session
+    livePaused.current = false
+    element.src = `playmio://live/${id}?session=${session}`
     element.load()
     void element.play().catch(() => { /* failures arrive as error events */ })
   }
 
-  // Pausing a live drops the request, which stops ffmpeg; resuming reopens it.
+  // Pausing a live asks the main process to stop ffmpeg and end the request;
+  // resuming opens a new one at the live edge. The element keeps its source:
+  // removing it drops the OS media session (macOS Now Playing, MPRIS, SMTC),
+  // and headphones or media keys could no longer resume playback.
   const stopLive = () => {
     const element = audio.current
     if (!element) return
     window.clearTimeout(retryTimer.current)
     setConnecting(false)
-    // load() drops the queued "pause" event, so the state is set here.
     setPlaying(false)
+    livePaused.current = true
     element.pause()
-    element.removeAttribute("src")
-    element.load()
+    const session = liveSession.current
+    if (session) void window.desktop?.stopLive(session).catch(() => { /* the request ends with the next source anyway */ })
   }
 
   const reconnectLive = () => {
@@ -120,7 +129,11 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
   const play = () => {
     const element = audio.current
     if (!element) return
-    if (live && trackId && !element.getAttribute("src")) { retries.current = 0; openLive(trackId); return }
+    // A paused or dropped live's stream has ended; resuming always reopens it.
+    if (live && trackId) {
+      if (!playing && !connecting) { retries.current = 0; openLive(trackId) }
+      return
+    }
     // The failed URL would fail again; ask yt-dlp for a new one.
     if (isYouTube && trackId && failedStream.current === trackId) { setReload((value) => value + 1); return }
     void element.play().catch((error: DOMException) => {
@@ -147,6 +160,8 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     setBufferedEnd(0)
     setLive(false)
     setConnecting(false)
+    liveSession.current = null
+    livePaused.current = false
     retries.current = 0
     remoteRetries.current = 0
     resumeAt.current = null
@@ -334,8 +349,8 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
       onTimeUpdate={(event) => { setBuffering(false); setProgress(event.currentTarget.currentTime); updateLiveBuffer(event.currentTarget) }}
       onDurationChange={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
       onError={(event) => {
-        // A paused live has no src on purpose; only a live that was playing reconnects.
-        if (live) { if (event.currentTarget.getAttribute("src")) reconnectLive(); return }
+        // A paused live's stream ends on purpose; only a live that was playing reconnects.
+        if (live) { if (!livePaused.current && event.currentTarget.getAttribute("src")) reconnectLive(); return }
         if (isRemoteStream && retryRemoteStream()) return
         setPlaying(false); setBuffering(false)
         if (track && isYouTube) failedStream.current = track.id
@@ -343,7 +358,7 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
       }}
       onEnded={() => {
         // A live never ends on its own: reconnect instead of moving on.
-        if (live) reconnectLive()
+        if (live) { if (!livePaused.current) reconnectLive() }
         else if (mode === "one") { if (audio.current) audio.current.currentTime = 0; play() } else { setPlaying(false); onNext(true) }
       }}
     />

@@ -24,6 +24,9 @@ export interface InvokeChannels {
   "youtube:add": { args: [text: string, name?: string]; result: ImportResult }
   // fresh skips the cached stream URL, e.g. after it failed to play.
   "youtube:resolve": { args: [id: string, fresh?: boolean]; result: YouTubeResolved }
+  // Ends the live stream opened with this ?session= value when the player
+  // pauses; the <audio> element keeps its source (see LiveStreams.stop).
+  "youtube:stop-live": { args: [session: string]; result: void }
   "discover:search": { args: [query: string]; result: { results: DiscoverResult[] } }
   "discover:test": { args: [settings: DiscoverSettings]; result: DiscoverTest }
   "torrent:expand": { args: [source: string]; result: TorrentExpansion }
@@ -79,6 +82,7 @@ export interface DesktopApi {
   removeMissing: Invoke<"library:remove-missing">
   addYoutube: Invoke<"youtube:add">
   resolveYoutube: Invoke<"youtube:resolve">
+  stopLive: Invoke<"youtube:stop-live">
   searchDiscover: Invoke<"discover:search">
   testDiscover: Invoke<"discover:test">
   expandTorrent: Invoke<"torrent:expand">
