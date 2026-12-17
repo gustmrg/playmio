@@ -8,7 +8,7 @@ import type { Library, YouTubeResolved } from "../shared/types.ts"
 import { LocalLibrary, AUDIO_EXTENSIONS } from "./library.ts"
 import type { SecretCodec } from "./library.ts"
 import { audioResponse } from "./audio.ts"
-import { parseYouTubeLinks, fetchVideos, resolveStream } from "./youtube.ts"
+import { parseYouTubeLinks, fetchVideos, createYouTubeResolver } from "./youtube.ts"
 import type { YouTubeVideo } from "./youtube.ts"
 import { searchDiscover, testDiscover, cleanDiscoverSettings, isIndexerUrl } from "./discover.ts"
 import { TorrentEngine } from "./torrent.ts"
@@ -173,11 +173,6 @@ handle("library:save-folder", async (win) => {
   return selection.canceled ? null : library.setSaveFolder(selection.filePaths[0])
 })
 
-// Googlevideo stream URLs expire after a few hours; cache only within that window.
-// Each entry keeps the URL and whether the video was live when resolved.
-const streamCache = new Map<string, YouTubeResolved & { expires: number }>()
-const resolving = new Map<string, Promise<YouTubeResolved>>()
-const STREAM_CACHE_TTL = 4 * 60 * 60 * 1000
 const lives = new LiveStreams()
 let ffmpegCheck: Promise<boolean> | undefined
 
@@ -185,22 +180,12 @@ let ffmpegCheck: Promise<boolean> | undefined
 // take seconds, so this runs outside the library queue, and concurrent calls
 // for one track share one run. `fresh` skips the cache, e.g. after a live's
 // manifest expired.
-function resolveYouTube(id: string, fresh = false): Promise<YouTubeResolved> {
-  const cached = streamCache.get(id)
-  if (!fresh && cached && cached.expires > Date.now()) return Promise.resolve({ url: cached.url, isLive: cached.isLive })
-  const pending = resolving.get(id)
-  if (pending) return pending
-  const job = (async () => {
-    const track = library.snapshot().tracks.find((item) => item.id === id && item.source === "youtube")
-    if (!track) throw new Error("Esta música do YouTube não está mais na biblioteca.")
-    const { url, isLive } = await resolveStream(track.path)
-    streamCache.set(id, { url, isLive, expires: Date.now() + STREAM_CACHE_TTL })
+const resolveYouTube = createYouTubeResolver({
+  getTrack: (id) => library.tracks.get(id),
+  onLiveChange: (id, isLive) => {
     void enqueue(async () => { if (await library.setLive(id, isLive)) broadcast("library:tracks", library.snapshot().tracks) }).catch(() => {})
-    return { url, isLive }
-  })().finally(() => resolving.delete(id))
-  resolving.set(id, job)
-  return job
-}
+  },
+})
 
 // Fetching YouTube metadata via yt-dlp can take up to two minutes; keep it
 // outside the library queue and serialize only the library mutation.

@@ -27,8 +27,12 @@ export function setRemoteQuality(quality: AudioQuality): void {
   try { window.localStorage.setItem(REMOTE_QUALITY_KEY, quality) } catch { /* ignore storage errors */ }
 }
 
-export function trackMediaUrl(track: Pick<Track, "id" | "url" | "source">, quality: AudioQuality = "original"): string | undefined {
-  if (track.source === "youtube") return undefined
+export function trackMediaUrl(track: Pick<Track, "id" | "url" | "source" | "isLive">, quality: AudioQuality = "original"): string | undefined {
+  if (track.source === "youtube") {
+    if (isDesktop()) return undefined
+    if (track.isLive) return `./media/live/${track.id}`
+    return quality === "original" ? `./media/youtube/${track.id}` : `./media/youtube/${track.id}?quality=${quality}`
+  }
   if (track.url) return track.url
   if (isDesktop()) return `playmio://track/${track.id}`
   return quality === "original" ? `./media/track/${track.id}` : `./media/track/${track.id}?quality=${quality}`

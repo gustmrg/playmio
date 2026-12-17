@@ -29,6 +29,10 @@ export const MAX_PLAYLIST_ENTRIES = 500
 // the 1080p HLS variant. Format 91 (144p) carries the same AAC audio with a
 // fraction of the bandwidth; regular videos still get an audio-only format.
 export const STREAM_FORMAT = "bestaudio/91/worst"
+// Remote mobile/iOS playback prefers M4A/AAC when available because Safari on
+// iOS cannot play WebM/Opus streams in <audio>.
+export const COMPATIBLE_STREAM_FORMAT = "bestaudio[ext=m4a]/bestaudio/91/worst"
+export const STREAM_CACHE_TTL = 4 * 60 * 60 * 1000
 
 function canonicalVideoUrl(id: string) {
   return `https://www.youtube.com/watch?v=${id}`
@@ -172,9 +176,46 @@ export function parseResolved(stdout: unknown): YouTubeResolved {
 // Resolves the stream URL for playback and whether the video is live right
 // now. Googlevideo URLs expire after a few hours, so this must run at play
 // time, not import time.
-export async function resolveStream(url: string): Promise<YouTubeResolved> {
-  const { stdout } = await ytDlp(["-f", STREAM_FORMAT, "--no-playlist", "--print", "%(live_status)s", "--print", "%(url)s", url])
+export async function resolveStream(url: string, format = STREAM_FORMAT): Promise<YouTubeResolved> {
+  const { stdout } = await ytDlp(["-f", format, "--no-playlist", "--print", "%(live_status)s", "--print", "%(url)s", url])
   return parseResolved(stdout)
+}
+
+export type YouTubeResolverOptions = {
+  getTrack: (id: string) => Track | undefined
+  resolve?: (url: string) => Promise<YouTubeResolved>
+  onLiveChange?: (id: string, isLive: boolean) => void
+  ttlMs?: number
+  now?: () => number
+}
+
+// Caches resolved Googlevideo URLs within their validity window and
+// deduplicates concurrent yt-dlp runs for the same track.
+export function createYouTubeResolver(options: YouTubeResolverOptions): (id: string, fresh?: boolean) => Promise<YouTubeResolved> {
+  const resolve = options.resolve ?? ((url: string) => resolveStream(url))
+  const ttlMs = options.ttlMs ?? STREAM_CACHE_TTL
+  const now = options.now ?? (() => Date.now())
+  const cache = new Map<string, YouTubeResolved & { expires: number }>()
+  const pending = new Map<string, Promise<YouTubeResolved>>()
+
+  return (id: string, fresh = false): Promise<YouTubeResolved> => {
+    const cached = cache.get(id)
+    if (!fresh && cached && cached.expires > now()) return Promise.resolve({ url: cached.url, isLive: cached.isLive })
+    const inFlight = pending.get(id)
+    if (inFlight && !fresh) return inFlight
+    const job = (async () => {
+      const track = options.getTrack(id)
+      if (!track || track.source !== "youtube") throw new Error("Esta música do YouTube não está mais na biblioteca.")
+      const resolved = await resolve(track.path)
+      cache.set(id, { ...resolved, expires: now() + ttlMs })
+      options.onLiveChange?.(id, resolved.isLive)
+      return resolved
+    })().finally(() => {
+      if (pending.get(id) === job) pending.delete(id)
+    })
+    pending.set(id, job)
+    return job
+  }
 }
 
 export function describeYouTube(url: string, title: unknown, channel: unknown, isLive: unknown = false): YouTubeTrack {
