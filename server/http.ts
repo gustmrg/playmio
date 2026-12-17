@@ -5,7 +5,7 @@ import path from "node:path"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import type { ReadableStream as NodeReadableStream } from "node:stream/web"
-import type { Preferences, YouTubeResolved } from "../shared/types.ts"
+import type { AudioQuality, Preferences, YouTubeResolved } from "../shared/types.ts"
 import type { EventChannels } from "../shared/ipc.ts"
 import { audioResponse, fileAudioResponse } from "../electron/audio.ts"
 import { coverResponse } from "../electron/metadata.ts"
@@ -14,6 +14,7 @@ import { isWithin } from "../electron/library.ts"
 import type { LiveStreams } from "../electron/live.ts"
 import { parseAudioQuality, type TranscodeCache } from "../electron/transcode.ts"
 import { clearSessionCookie, createSessionCookie, isAuthenticated, verifyPassword } from "./auth.ts"
+import { handleSubsonicRequest } from "./subsonic.ts"
 
 const MAX_LOGIN_BYTES = 16 * 1024
 const MAX_PREFERENCES_BYTES = 5 * 1024 * 1024
@@ -196,10 +197,145 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
 
   const authorized = (req: IncomingMessage) => !password || isAuthenticated(req.headers.cookie, sessionSecret)
 
+  const serveTrack = async (req: IncomingMessage, res: ServerResponse, id: string, quality: AudioQuality, headOnly: boolean) => {
+    const method = headOnly ? "HEAD" : "GET"
+    const headers = new Headers()
+    if (typeof req.headers.range === "string") headers.set("range", req.headers.range)
+    const webReq = new Request(`http://track/${id}`, { method, headers })
+    if (quality !== "original" && transcoder && /^[a-f0-9]{64}$/.test(id)) {
+      const filePath = await library.resolveTrack(id).catch(() => null)
+      if (!filePath) {
+        res.writeHead(404)
+        res.end()
+        return
+      }
+      const meta = library.tracks.get(id)
+      try {
+        const result = await transcoder.resolveFile({
+          id,
+          filePath,
+          size: meta?.size,
+          modifiedAt: meta?.modifiedAt,
+          duration: meta?.duration,
+          quality,
+        })
+        const response = await fileAudioResponse(webReq, result.filePath, result.contentType)
+        response.headers.set("X-Playmio-Transcode", result.transcoded ? "transcoded" : "bypassed")
+        await sendWebResponse(res, response, headOnly)
+        return
+      } catch (error) {
+        // Fall back to the original file if ffmpeg is unavailable or fails
+        // so playback still works on hosts without ffmpeg installed.
+        console.error(`Transcode failed for ${id}:`, error instanceof Error ? error.message : String(error))
+        const response = await fileAudioResponse(webReq, filePath)
+        response.headers.set("X-Playmio-Transcode", "fallback")
+        await sendWebResponse(res, response, headOnly)
+        return
+      }
+    }
+    const response = await audioResponse(webReq, library)
+    await sendWebResponse(res, response, headOnly)
+  }
+
+  const serveLive = async (_req: IncomingMessage, res: ServerResponse, id: string, headOnly: boolean) => {
+    if (!/^[a-f0-9]{64}$/.test(id)) { res.writeHead(403); res.end(); return }
+    if (library.tracks.get(id)?.source !== "youtube") { res.writeHead(404); res.end(); return }
+    if (!youtube?.lives) { sendJson(res, 503, { error: "Transmissões ao vivo do YouTube não estão habilitadas neste servidor." }); return }
+    if (headOnly) {
+      res.writeHead(200, { "Content-Type": "audio/aac", "Cache-Control": "no-store" })
+      res.end()
+      return
+    }
+    const controller = new AbortController()
+    res.on("close", () => { if (!res.writableEnded) controller.abort() })
+    const response = await youtube.lives.open((fresh) => youtube.resolve(id, fresh), controller.signal)
+    await sendWebResponse(res, response, false)
+  }
+
+  const serveYouTube = async (req: IncomingMessage, res: ServerResponse, id: string, quality: AudioQuality, headOnly: boolean) => {
+    const method = headOnly ? "HEAD" : "GET"
+    if (!/^[a-f0-9]{64}$/.test(id)) { res.writeHead(403); res.end(); return }
+    if (library.tracks.get(id)?.source !== "youtube") { res.writeHead(404); res.end(); return }
+    if (!youtube) { sendJson(res, 503, { error: "Reprodução do YouTube não está habilitada neste servidor." }); return }
+    const controller = new AbortController()
+    res.on("close", () => { if (!res.writableEnded) controller.abort() })
+    let resolved: YouTubeResolved
+    try {
+      resolved = await youtube.resolve(id, false)
+    } catch (error) {
+      sendJson(res, 502, { error: error instanceof Error ? error.message : "Não foi possível obter o áudio deste vídeo." })
+      return
+    }
+    if (resolved.isLive) {
+      await serveLive(req, res, id, headOnly)
+      return
+    }
+    const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : undefined
+    const reqHeaders = new Headers()
+    if (rangeHeader) reqHeaders.set("range", rangeHeader)
+    const webReq = new Request(`http://track/${id}`, { method, headers: reqHeaders })
+    if (quality !== "original" && transcoder) {
+      const transcodeOnce = async (streamUrl: string) =>
+        transcoder.resolveUrl({ key: `youtube:${id}`, url: streamUrl, quality })
+      try {
+        let result
+        try {
+          result = await transcodeOnce(resolved.url)
+        } catch (firstError) {
+          if ((firstError as NodeJS.ErrnoException | null)?.code === "ENOENT") throw firstError
+          // A cached Googlevideo URL may have expired; re-resolve once before giving up.
+          resolved = await youtube.resolve(id, true)
+          result = await transcodeOnce(resolved.url)
+        }
+        const response = await fileAudioResponse(webReq, result.filePath, result.contentType)
+        response.headers.set("X-Playmio-Transcode", "transcoded")
+        await sendWebResponse(res, response, headOnly)
+        return
+      } catch (error) {
+        console.error(`YouTube transcode failed for ${id}:`, error instanceof Error ? error.message : String(error))
+        // Fall through to upstream proxy if ffmpeg is missing or failed.
+      }
+    }
+    const fetchUpstream = youtube.fetch ?? fetch
+    const proxyHeaders: Record<string, string> = {}
+    if (rangeHeader) proxyHeaders.range = rangeHeader
+    let upstream = await fetchUpstream(resolved.url, { method, headers: proxyHeaders, signal: controller.signal })
+    if (upstream.status === 403 || upstream.status === 410) {
+      await upstream.body?.cancel().catch(() => {})
+      resolved = await youtube.resolve(id, true)
+      upstream = await fetchUpstream(resolved.url, { method, headers: proxyHeaders, signal: controller.signal })
+    }
+    const outHeaders = new Headers({ "Cache-Control": "no-store" })
+    for (const name of ["content-type", "content-length", "content-range", "accept-ranges"]) {
+      const value = upstream.headers.get(name)
+      if (value) outHeaders.set(name, value)
+    }
+    if (!outHeaders.has("content-type")) outHeaders.set("content-type", "audio/mp4")
+    const proxied = new Response(headOnly ? null : upstream.body, { status: upstream.status, headers: outHeaders })
+    await sendWebResponse(res, proxied, headOnly)
+  }
+
+  const serveCover = async (res: ServerResponse, name: string, headOnly: boolean) => {
+    const response = await coverResponse(new URL(`http://cover/${name}`), coversDir)
+    await sendWebResponse(res, response, headOnly)
+  }
+
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     const method = req.method || "GET"
     const url = new URL(req.url || "/", "http://playmio.local")
     const { pathname } = url
+
+    // OpenSubsonic REST API uses its own per-request token/password auth.
+    if (pathname.startsWith("/rest/")) {
+      await handleSubsonicRequest(req, res, url, {
+        library,
+        password,
+        enqueue,
+        onPreferencesSaved,
+        media: { serveTrack, serveYouTube, serveLive, serveCover },
+      })
+      return
+    }
 
     if (pathname === "/health" && (method === "GET" || method === "HEAD")) {
       if (method === "HEAD") { res.writeHead(200); res.end(); return }
@@ -271,139 +407,27 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
 
     if (pathname.startsWith("/media/track/") && (method === "GET" || method === "HEAD")) {
       const id = pathname.slice("/media/track/".length)
-      const headers = new Headers()
-      if (typeof req.headers.range === "string") headers.set("range", req.headers.range)
-      const webReq = new Request(`http://track/${id}`, { method, headers })
       const quality = parseAudioQuality(url.searchParams.get("quality"))
-      if (quality !== "original" && transcoder && /^[a-f0-9]{64}$/.test(id)) {
-        const filePath = await library.resolveTrack(id).catch(() => null)
-        if (!filePath) {
-          res.writeHead(404)
-          res.end()
-          return
-        }
-        const meta = library.tracks.get(id)
-        try {
-          const result = await transcoder.resolveFile({
-            id,
-            filePath,
-            size: meta?.size,
-            modifiedAt: meta?.modifiedAt,
-            duration: meta?.duration,
-            quality,
-          })
-          const response = await fileAudioResponse(webReq, result.filePath, result.contentType)
-          response.headers.set("X-Playmio-Transcode", result.transcoded ? "transcoded" : "bypassed")
-          await sendWebResponse(res, response, method === "HEAD")
-          return
-        } catch (error) {
-          // Fall back to the original file if ffmpeg is unavailable or fails
-          // so playback still works on hosts without ffmpeg installed.
-          console.error(`Transcode failed for ${id}:`, error instanceof Error ? error.message : String(error))
-          const response = await fileAudioResponse(webReq, filePath)
-          response.headers.set("X-Playmio-Transcode", "fallback")
-          await sendWebResponse(res, response, method === "HEAD")
-          return
-        }
-      }
-      const response = await audioResponse(webReq, library)
-      await sendWebResponse(res, response, method === "HEAD")
+      await serveTrack(req, res, id, quality, method === "HEAD")
       return
     }
 
     if (pathname.startsWith("/media/live/") && (method === "GET" || method === "HEAD")) {
       const id = pathname.slice("/media/live/".length)
-      if (!/^[a-f0-9]{64}$/.test(id)) { res.writeHead(403); res.end(); return }
-      if (library.tracks.get(id)?.source !== "youtube") { res.writeHead(404); res.end(); return }
-      if (!youtube?.lives) { sendJson(res, 503, { error: "Transmissões ao vivo do YouTube não estão habilitadas neste servidor." }); return }
-      if (method === "HEAD") {
-        res.writeHead(200, { "Content-Type": "audio/aac", "Cache-Control": "no-store" })
-        res.end()
-        return
-      }
-      const controller = new AbortController()
-      res.on("close", () => { if (!res.writableEnded) controller.abort() })
-      const response = await youtube.lives.open((fresh) => youtube.resolve(id, fresh), controller.signal)
-      await sendWebResponse(res, response, false)
+      await serveLive(req, res, id, method === "HEAD")
       return
     }
 
     if (pathname.startsWith("/media/youtube/") && (method === "GET" || method === "HEAD")) {
       const id = pathname.slice("/media/youtube/".length)
-      if (!/^[a-f0-9]{64}$/.test(id)) { res.writeHead(403); res.end(); return }
-      if (library.tracks.get(id)?.source !== "youtube") { res.writeHead(404); res.end(); return }
-      if (!youtube) { sendJson(res, 503, { error: "Reprodução do YouTube não está habilitada neste servidor." }); return }
-      const controller = new AbortController()
-      res.on("close", () => { if (!res.writableEnded) controller.abort() })
-      let resolved: YouTubeResolved
-      try {
-        resolved = await youtube.resolve(id, false)
-      } catch (error) {
-        sendJson(res, 502, { error: error instanceof Error ? error.message : "Não foi possível obter o áudio deste vídeo." })
-        return
-      }
-      if (resolved.isLive) {
-        if (!youtube.lives) { sendJson(res, 503, { error: "Transmissões ao vivo do YouTube não estão habilitadas neste servidor." }); return }
-        if (method === "HEAD") {
-          res.writeHead(200, { "Content-Type": "audio/aac", "Cache-Control": "no-store" })
-          res.end()
-          return
-        }
-        const response = await youtube.lives.open((fresh) => youtube.resolve(id, fresh), controller.signal)
-        await sendWebResponse(res, response, false)
-        return
-      }
-      const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : undefined
-      const reqHeaders = new Headers()
-      if (rangeHeader) reqHeaders.set("range", rangeHeader)
-      const webReq = new Request(`http://track/${id}`, { method, headers: reqHeaders })
       const quality = parseAudioQuality(url.searchParams.get("quality"))
-      if (quality !== "original" && transcoder) {
-        const transcodeOnce = async (streamUrl: string) =>
-          transcoder.resolveUrl({ key: `youtube:${id}`, url: streamUrl, quality })
-        try {
-          let result
-          try {
-            result = await transcodeOnce(resolved.url)
-          } catch (firstError) {
-            if ((firstError as NodeJS.ErrnoException | null)?.code === "ENOENT") throw firstError
-            // A cached Googlevideo URL may have expired; re-resolve once before giving up.
-            resolved = await youtube.resolve(id, true)
-            result = await transcodeOnce(resolved.url)
-          }
-          const response = await fileAudioResponse(webReq, result.filePath, result.contentType)
-          response.headers.set("X-Playmio-Transcode", "transcoded")
-          await sendWebResponse(res, response, method === "HEAD")
-          return
-        } catch (error) {
-          console.error(`YouTube transcode failed for ${id}:`, error instanceof Error ? error.message : String(error))
-          // Fall through to upstream proxy if ffmpeg is missing or failed.
-        }
-      }
-      const fetchUpstream = youtube.fetch ?? fetch
-      const proxyHeaders: Record<string, string> = {}
-      if (rangeHeader) proxyHeaders.range = rangeHeader
-      let upstream = await fetchUpstream(resolved.url, { method, headers: proxyHeaders, signal: controller.signal })
-      if (upstream.status === 403 || upstream.status === 410) {
-        await upstream.body?.cancel().catch(() => {})
-        resolved = await youtube.resolve(id, true)
-        upstream = await fetchUpstream(resolved.url, { method, headers: proxyHeaders, signal: controller.signal })
-      }
-      const outHeaders = new Headers({ "Cache-Control": "no-store" })
-      for (const name of ["content-type", "content-length", "content-range", "accept-ranges"]) {
-        const value = upstream.headers.get(name)
-        if (value) outHeaders.set(name, value)
-      }
-      if (!outHeaders.has("content-type")) outHeaders.set("content-type", "audio/mp4")
-      const proxied = new Response(method === "HEAD" ? null : upstream.body, { status: upstream.status, headers: outHeaders })
-      await sendWebResponse(res, proxied, method === "HEAD")
+      await serveYouTube(req, res, id, quality, method === "HEAD")
       return
     }
 
     if (pathname.startsWith("/media/cover/") && (method === "GET" || method === "HEAD")) {
       const name = pathname.slice("/media/cover/".length)
-      const response = await coverResponse(new URL(`http://cover/${name}`), coversDir)
-      await sendWebResponse(res, response, method === "HEAD")
+      await serveCover(res, name, method === "HEAD")
       return
     }
 

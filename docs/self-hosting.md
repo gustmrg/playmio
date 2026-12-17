@@ -66,6 +66,20 @@ When `yt-dlp` and `ffmpeg` are installed on the host (included in the Docker ima
 - Regular videos stream via `/media/youtube/:id` (proxied with `Range` support for `Original`, or transcoded into the faststart M4A cache for `Móvel`/`Alta` to guarantee iOS compatibility and avoid IP-bound stream URLs).
 - Livestreams stream via `/media/live/:id` as raw ADTS AAC remuxed by `ffmpeg`, stopping the `ffmpeg` process as soon as playback is paused or disconnected.
 
+## Native iOS and Android apps (OpenSubsonic API)
+
+In addition to the built-in PWA, Playmio exposes an **OpenSubsonic** compatible REST API under `/rest/*` (both from the embedded Desktop remote server and the headless Raspberry Pi server). This lets you use native mobile players with reliable background audio, offline playlist caching, Bluetooth/CarPlay/Android Auto integration, and automatic cellular bitrate limits:
+
+- **iOS:** [Amperfy](https://apps.apple.com/app/amperfy-music/id1530145038) or **Arpeggi**
+- **Android:** **Symfonium** or **Tempo**
+
+To connect:
+1. **Server URL:** your Tailscale HTTPS URL (for example, `https://<host>.<tailnet>.ts.net`).
+2. **Username:** any non-empty name (for example, `playmio`).
+3. **Password:** the remote-access password configured in Playmio (**Settings → Remote access** or `PLAYMIO_PASSWORD`).
+
+Supported features include artists, albums, songs, tag edits, cover art, search, favorites (`star`/`unstar`), recents (`scrobble`), playlist CRUD, YouTube tracks, and `maxBitRate` transcoding.
+
 ## Running locally without Docker
 
 ```bash
