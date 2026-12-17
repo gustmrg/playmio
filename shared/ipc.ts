@@ -1,6 +1,6 @@
 import type {
   DiscoverResult, DiscoverSettings, DiscoverTest, ImportResult, Library, MissingRemoved, Preferences, PreparedTorrentTrack,
-  RemoteAccessState, RemoteAccessUpdate, SaveStarted, TorrentExpansion, TorrentProgress, TorrentSaved, Track, UpdateState, YouTubeResolved,
+  RemoteAccessState, RemoteAccessUpdate, SaveStarted, TailscaleStatus, TorrentExpansion, TorrentProgress, TorrentSaved, Track, UpdateState, YouTubeResolved,
 } from "./types.ts"
 
 // The single IPC contract. electron/main.ts registers handlers against it,
@@ -45,6 +45,12 @@ export interface InvokeChannels {
   "remote:state": { args: []; result: RemoteAccessState }
   "remote:update": { args: [update: RemoteAccessUpdate]; result: RemoteAccessState }
   "remote:clear-cache": { args: []; result: RemoteAccessState }
+  // One-click Tailscale Serve management from the Settings UI. The main
+  // process runs fixed argument arrays via execFile against its own port.
+  "remote:tailscale-status": { args: []; result: TailscaleStatus }
+  "remote:tailscale-enable": { args: []; result: TailscaleStatus }
+  "remote:tailscale-disable": { args: []; result: TailscaleStatus }
+  "remote:tailscale-open-url": { args: [url: string]; result: void }
 }
 
 // ipcRenderer.send → ipcMain.on, fire and forget.
@@ -111,4 +117,8 @@ export interface DesktopApi {
   updateRemote: Invoke<"remote:update">
   clearTranscodeCache: Invoke<"remote:clear-cache">
   onRemoteState: Subscribe<"remote:state">
+  tailscaleStatus: Invoke<"remote:tailscale-status">
+  enableTailscaleServe: Invoke<"remote:tailscale-enable">
+  disableTailscaleServe: Invoke<"remote:tailscale-disable">
+  openTailscaleUrl: Invoke<"remote:tailscale-open-url">
 }

@@ -19,6 +19,7 @@ import { autoUpdater, DebUpdater, PacmanUpdater, RpmUpdater } from "electron-upd
 import { UpdateService, relaunchAfterExit, resolveAutoInstallSupport } from "./updates.ts"
 import { macToolPath } from "./tool-path.ts"
 import { RemoteServerManager } from "./remote.ts"
+import { TailscaleService, isAllowedTailscaleUrl } from "./tailscale.ts"
 
 if (process.platform === "darwin") process.env.PATH = macToolPath(process.env.PATH, os.homedir())
 
@@ -179,6 +180,7 @@ handle("library:save-folder", async (win) => {
 
 const lives = new LiveStreams()
 const remoteLives = new LiveStreams()
+const tailscale = new TailscaleService()
 let ffmpegCheck: Promise<boolean> | undefined
 
 // Shared by the resolve IPC and the playmio://live/ route. yt-dlp can
@@ -273,6 +275,26 @@ handleConcurrent("remote:update", (_win, update) => {
 handleConcurrent("remote:clear-cache", () => {
   if (!remote) throw new Error("Servidor remoto ainda não inicializado.")
   return remote.clearCache()
+})
+handleConcurrent("remote:tailscale-status", async () => {
+  if (!remote) throw new Error("Servidor remoto ainda não inicializado.")
+  const current = await remote.state()
+  return tailscale.status(current.port)
+})
+handleConcurrent("remote:tailscale-enable", async () => {
+  if (!remote) throw new Error("Servidor remoto ainda não inicializado.")
+  const current = await remote.state()
+  if (!current.running) throw new Error("Ative o servidor de acesso remoto antes de publicar no Tailscale.")
+  return tailscale.enableServe(current.port)
+})
+handleConcurrent("remote:tailscale-disable", async () => {
+  if (!remote) throw new Error("Servidor remoto ainda não inicializado.")
+  const current = await remote.state()
+  return tailscale.disableServe(current.port)
+})
+handleConcurrent("remote:tailscale-open-url", async (_win, url) => {
+  if (typeof url !== "string" || !isAllowedTailscaleUrl(url)) throw new Error("Endereço do Tailscale não autorizado.")
+  await shell.openExternal(url)
 })
 
 // Watched folders report changes from outside the app; reconciling them is a

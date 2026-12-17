@@ -1,10 +1,11 @@
-import { useEffect, useState, type FormEvent } from "react"
-import { Check, Copy, KeyRound, Loader2, Trash2 } from "lucide-react"
+import { useCallback, useEffect, useState, type FormEvent } from "react"
+import { Check, Copy, ExternalLink, Globe, KeyRound, Loader2, RefreshCw, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { errorMessage, formatSize, type RemoteAccessState } from "@/library"
+import { errorMessage, formatSize, type RemoteAccessState, type TailscaleStatus } from "@/library"
 
 const CACHE_LIMITS_MB = [128, 256, 512, 1024, 2048] as const
+const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download"
 
 function generatePassword(): string {
   const alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -16,6 +17,8 @@ function generatePassword(): string {
 export function RemoteAccessSettings() {
   const desktop = window.desktop
   const [state, setState] = useState<RemoteAccessState | null>(null)
+  const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null)
+  const [tailscaleBusy, setTailscaleBusy] = useState(false)
   const [enabled, setEnabled] = useState(false)
   const [port, setPort] = useState("3847")
   const [bindLan, setBindLan] = useState(false)
@@ -37,6 +40,15 @@ export function RemoteAccessSettings() {
     setTranscodeMaxMb(next.settings.transcodeMaxMb)
   }
 
+  const refreshTailscale = useCallback(async () => {
+    if (!desktop) return
+    setTailscaleBusy(true)
+    try {
+      setTailscale(await desktop.tailscaleStatus())
+    } catch { /* keep previous status */ }
+    finally { setTailscaleBusy(false) }
+  }, [desktop])
+
   useEffect(() => {
     if (!desktop) return
     let active = true
@@ -44,6 +56,11 @@ export function RemoteAccessSettings() {
     desktop.remoteState().then((next) => { if (active) hydrate(next) }).catch(() => {})
     return () => { active = false; unsubscribe() }
   }, [desktop])
+
+  useEffect(() => {
+    if (!desktop || !state?.running) return
+    void refreshTailscale()
+  }, [desktop, state?.running, state?.port, refreshTailscale])
 
   if (!desktop) return <p className="muted">Disponível no aplicativo desktop.</p>
   if (!state) return <p className="muted">Carregando…</p>
@@ -92,6 +109,36 @@ export function RemoteAccessSettings() {
     } finally {
       setClearing(false)
     }
+  }
+
+  const handleTailscaleEnable = async () => {
+    setTailscaleBusy(true)
+    setError("")
+    try {
+      setTailscale(await desktop.enableTailscaleServe())
+    } catch (caught) {
+      setError(errorMessage(caught, "Não foi possível ativar o Tailscale Serve."))
+    } finally {
+      setTailscaleBusy(false)
+    }
+  }
+
+  const handleTailscaleDisable = async () => {
+    setTailscaleBusy(true)
+    setError("")
+    try {
+      setTailscale(await desktop.disableTailscaleServe())
+    } catch (caught) {
+      setError(errorMessage(caught, "Não foi possível desativar o Tailscale Serve."))
+    } finally {
+      setTailscaleBusy(false)
+    }
+  }
+
+  const openTailscaleExternal = (url: string) => {
+    void desktop.openTailscaleUrl(url).catch((caught) => {
+      setError(errorMessage(caught, "Não foi possível abrir o endereço no navegador."))
+    })
   }
 
   return <form className="indexer-form remote-settings" onSubmit={(event) => void handleSubmit(event)}>
@@ -182,17 +229,100 @@ export function RemoteAccessSettings() {
 
     {state.running ? (
       <div className="remote-connect-box">
-        <strong>Conectar no iPhone (via Tailscale HTTPS)</strong>
-        <p className="muted">Execute no terminal deste computador para gerar um endereço HTTPS privado (necessário para instalar o PWA no iOS):</p>
-        <div className="remote-code-row">
-          <code className="settings-path">{state.tailscaleCommand}</code>
-          <Button type="button" variant="outline" size="icon-sm" aria-label="Copiar comando Tailscale" onClick={() => copyText("tailscale", state.tailscaleCommand)}>
-            {copied === "tailscale" ? <Check size={15} /> : <Copy size={15} />}
+        <div className="remote-connect-header">
+          <strong>Conectar no iPhone (Tailscale HTTPS)</strong>
+          <Button type="button" variant="ghost" size="icon-xs" aria-label="Atualizar status do Tailscale" disabled={tailscaleBusy} onClick={() => void refreshTailscale()}>
+            <RefreshCw size={14} className={tailscaleBusy ? "spin" : ""} />
           </Button>
         </div>
-        {state.urls.length ? (
+
+        {!tailscale ? (
+          <p className="muted">Verificando Tailscale neste computador…</p>
+        ) : !tailscale.installed ? (
+          <>
+            <p className="muted">O Tailscale não foi encontrado neste computador. Instale o Tailscale no PC e no iPhone para gerar um endereço HTTPS privado sem abrir portas no roteador.</p>
+            <div className="sheet-actions">
+              <Button type="button" variant="outline" size="sm" onClick={() => openTailscaleExternal(TAILSCALE_DOWNLOAD_URL)}>
+                <ExternalLink size={14} />Baixar Tailscale
+              </Button>
+              <Button type="button" variant="ghost" size="sm" disabled={tailscaleBusy} onClick={() => void refreshTailscale()}>
+                Verificar novamente
+              </Button>
+            </div>
+          </>
+        ) : !tailscale.running ? (
+          <>
+            <p className="muted">O Tailscale está instalado, mas não está conectado (status: {tailscale.backendState}). Abra o aplicativo do Tailscale, faça login e clique em verificar novamente.</p>
+            <div className="sheet-actions">
+              <Button type="button" variant="outline" size="sm" disabled={tailscaleBusy} onClick={() => void refreshTailscale()}>
+                <RefreshCw size={14} className={tailscaleBusy ? "spin" : ""} />Verificar novamente
+              </Button>
+            </div>
+          </>
+        ) : tailscale.httpsUrl ? (
+          <>
+            <div className="remote-status-row">
+              <span className="remote-badge active">HTTPS ativo no Tailscale</span>
+            </div>
+            <p className="muted">Abra este endereço no Safari do iPhone (adicione à Tela de Início) ou cole no Amperfy / Arpeggi:</p>
+            <div className="remote-code-row">
+              <code className="settings-path">{tailscale.httpsUrl}</code>
+              <Button type="button" variant="outline" size="icon-sm" aria-label="Copiar endereço HTTPS" onClick={() => copyText("httpsUrl", tailscale.httpsUrl!)}>
+                {copied === "httpsUrl" ? <Check size={15} /> : <Copy size={15} />}
+              </Button>
+            </div>
+            <div className="sheet-actions">
+              <Button type="button" variant="outline" size="sm" disabled={tailscaleBusy} onClick={() => void handleTailscaleDisable()}>
+                {tailscaleBusy ? <Loader2 className="spin" size={14} /> : null}
+                Desativar publicação Tailscale
+              </Button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="muted">
+              Tailscale conectado{tailscale.dnsName ? ` (${tailscale.dnsName})` : ""}. Clique abaixo para publicar o Playmio com HTTPS automático sem usar o terminal:
+            </p>
+            {tailscale.needsHttpsCert ? (
+              <p className="muted">Dica: ative “MagicDNS” e “HTTPS Certificates” nas configurações DNS do painel do Tailscale se o certificado ainda não estiver habilitado.</p>
+            ) : null}
+            <div className="sheet-actions">
+              <Button type="button" size="sm" disabled={tailscaleBusy} onClick={() => void handleTailscaleEnable()}>
+                {tailscaleBusy ? <Loader2 className="spin" size={14} /> : <Globe size={14} />}
+                Publicar com Tailscale HTTPS
+              </Button>
+              {tailscale.actionUrl ? (
+                <Button type="button" variant="outline" size="sm" onClick={() => openTailscaleExternal(tailscale.actionUrl!)}>
+                  <ExternalLink size={14} />Abrir painel do Tailscale
+                </Button>
+              ) : null}
+            </div>
+          </>
+        )}
+
+        {tailscale?.error ? <p className="muted discover-error" role="alert">{tailscale.error}</p> : null}
+
+        {tailscale?.operatorHint ? (
           <div className="remote-urls">
-            <span className="muted">Endereços locais ativos:</span>
+            <span className="muted">Execute uma única vez no terminal para liberar o botão no Linux:</span>
+            <div className="remote-code-row">
+              <code className="settings-path">{tailscale.operatorHint}</code>
+              <Button type="button" variant="outline" size="icon-sm" aria-label="Copiar comando de permissão" onClick={() => copyText("operator", tailscale.operatorHint!)}>
+                {copied === "operator" ? <Check size={15} /> : <Copy size={15} />}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        <details className="remote-manual">
+          <summary className="muted">Endereços locais e comando manual</summary>
+          <div className="remote-urls">
+            <div className="remote-code-row">
+              <code className="settings-path">{state.tailscaleCommand}</code>
+              <Button type="button" variant="outline" size="icon-sm" aria-label="Copiar comando Tailscale" onClick={() => copyText("tailscale", state.tailscaleCommand)}>
+                {copied === "tailscale" ? <Check size={15} /> : <Copy size={15} />}
+              </Button>
+            </div>
             {state.urls.map((url) => (
               <div key={url} className="remote-code-row">
                 <code className="settings-path">{url}</code>
@@ -202,7 +332,7 @@ export function RemoteAccessSettings() {
               </div>
             ))}
           </div>
-        ) : null}
+        </details>
       </div>
     ) : null}
   </form>

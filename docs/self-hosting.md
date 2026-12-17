@@ -2,7 +2,7 @@
 
 Playmio can stream your library to your phone in two ways using the exact same HTTP/PWA server:
 
-1. **From the Desktop app (easiest):** Open **Settings → Remote access** (`Configurações → Acesso remoto`), set a password, enable the server (keep the default `127.0.0.1` bind for Tailscale), and run the shown `tailscale serve --bg 3847` command on your computer. Optionally keep **Prevent sleep** enabled so your PC stays awake while you are away.
+1. **From the Desktop app (easiest — no terminal needed):** Open **Settings → Remote access** (`Configurações → Acesso remoto`), set a password, enable the server (keep the default `127.0.0.1` bind for Tailscale), and click **Publicar com Tailscale HTTPS** to run `tailscale serve` automatically and display your ready-to-copy `https://<host>.<tailnet>.ts.net` URL. Optionally keep **Prevent sleep** enabled so your PC stays awake while you are away. *(On Linux, if Tailscale denies non-root Serve changes, Playmio shows the one-time `sudo tailscale set --operator=<user>` command to grant permission.)*
 2. **From a headless Raspberry Pi / Linux server (24/7):** Run `server/index.ts` directly or with Docker Compose as described below. Because both modes share the same library format and HTTP API, you can start on your desktop and move your library to a Raspberry Pi later.
 
 ## Self-hosting on Raspberry Pi (Tailscale + Docker)
