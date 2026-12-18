@@ -59,7 +59,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid #ef6464; outline-
 .sidebar nav, .nav-group { display: flex; flex-direction: column; gap: 5px; }
 .nav-group + .nav-group .sidebar-label { margin-top: 14px; }
 .nav-item { justify-content: flex-start; gap: 11px; height: 41px; padding: 0 12px; width: 100%; color: #aaaab5; }
-.nav-item.active { background: linear-gradient(100deg, #df4145, #bd363c); color: #fff; }
+.nav-item.active { background: #ec4141; color: #fff; }
 .nav-count { margin-left: auto; opacity: .8; font-size: 11px; }
 .playlist-label { display: flex; justify-content: space-between; align-items: center; margin-top: 30px; }
 .sidebar-playlists { flex: 1; min-height: 0; overflow: auto; }
