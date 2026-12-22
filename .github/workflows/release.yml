@@ -78,7 +78,7 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             name: macos
             builder-args: --mac dmg zip --arm64
           - os: ubuntu-latest

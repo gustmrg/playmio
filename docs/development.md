@@ -53,7 +53,7 @@ shared/
 dist-electron/       bundled main.cjs and preload.cjs (generated)
 build/
   icon.png           app icon used by electron-builder (Windows and Linux)
-  icon-mac.png       macOS app icon: the same art inside Apple's icon grid
+  icon.icon/         macOS Icon Composer bundle (compiled to Assets.car + icon.icns by actool 26+)
 public/
   icon.png           interface favicon
 scripts/
