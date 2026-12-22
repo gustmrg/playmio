@@ -78,7 +78,7 @@
     },
     "mac": {
       "category": "public.app-category.music",
-      "icon": "build/icon-mac.png",
+      "icon": "build/icon.icon",
       "target": [
         "dmg",
         "zip"
