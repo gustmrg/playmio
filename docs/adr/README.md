@@ -12,5 +12,6 @@ Each record explains one architectural decision: the context, what was decided, 
 | [6](0006-updates-from-github-releases.md) | In-app updates through electron-updater and GitHub releases | accepted |
 | [7](0007-headless-server-and-pwa.md) | Headless Node.js server and PWA for mobile streaming | accepted |
 | [8](0008-desktop-remote-access-and-transcoding.md) | Desktop remote access, on-demand transcoding, and remote YouTube playback | accepted |
+| [9](0009-preference-patches.md) | Clients send preference patches instead of the whole document | accepted |
 
 New records use the next number and the same sections: Context, Decision, Consequences, Alternatives considered.

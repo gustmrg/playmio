@@ -2,8 +2,9 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
 import { fileURLToPath } from "node:url"
-import type { DiscoverConnection, DiscoverSettings, ImportResult, Library, MissingRemoved, Preferences, TagEdit, Track } from "../shared/types.ts"
+import type { DiscoverConnection, DiscoverSettings, ImportResult, Library, MissingRemoved, Preferences, PreferencesPatch, PreferencesUpdate, TagEdit, Track } from "../shared/types.ts"
 import { AUDIO_EXTENSIONS as SHARED_AUDIO_EXTENSIONS } from "../shared/audio.ts"
+import { applyPreferencesPatch } from "../shared/preferences.ts"
 import type { TrackFiles } from "./audio.ts"
 import { describeYouTube, isYouTubeTrackPath } from "./youtube.ts"
 import type { YouTubeVideoInput } from "./youtube.ts"
@@ -97,6 +98,24 @@ export function cleanPreferences(input: unknown, tracks: Track[]): Preferences {
   }
 }
 
+const isRecord = (value: unknown): value is Loose => Boolean(value) && typeof value === "object" && !Array.isArray(value)
+const isIdList = (value: unknown): value is string[] => Array.isArray(value) && value.every((id) => typeof id === "string")
+const isPlaylist = (value: unknown) => isRecord(value) && typeof value.id === "string" && typeof value.name === "string" && Boolean(value.name.trim()) && isIdList(value.trackIds)
+
+// Checks only the shape: a wrong shape could read as "empty" once applied and
+// erase data. Unknown tracks and field contents are left to cleanPreferences.
+export function isPreferencesPatch(value: unknown): value is PreferencesPatch {
+  if (!isRecord(value)) return false
+  const { liked, recent, playlists, tagEdits, volume, viewMode, discover } = value
+  return (liked === undefined || (isRecord(liked) && isIdList(liked.add) && isIdList(liked.remove)))
+    && (recent === undefined || isIdList(recent))
+    && (playlists === undefined || (isRecord(playlists) && Array.isArray(playlists.set) && playlists.set.every(isPlaylist) && isIdList(playlists.remove)))
+    && (tagEdits === undefined || (isRecord(tagEdits) && isRecord(tagEdits.set) && Object.values(tagEdits.set).every(isRecord) && isIdList(tagEdits.remove)))
+    && (volume === undefined || Number.isFinite(volume))
+    && (viewMode === undefined || viewMode === "list" || viewMode === "grid")
+    && (discover === undefined || isRecord(discover))
+}
+
 // The save folder is chosen through a main-process dialog only, so it lives
 // outside the preferences the renderer can overwrite.
 const cleanSaveFolder = (value: unknown): string => typeof value === "string" && path.isAbsolute(value) && isLocal(value) ? value : ""
@@ -136,6 +155,7 @@ export class LocalLibrary implements TrackFiles {
   watchedFolders: string[] = []
   tracks = new Map<string, Track>()
   preferences = cleanPreferences({}, [])
+  revision = 0
   writes: Promise<void> = Promise.resolve()
 
   constructor(storeFile: string, { defaultSaveFolder = "", coversDir = "", secretCodec }: LibraryOptions = {}) {
@@ -181,7 +201,12 @@ export class LocalLibrary implements TrackFiles {
     }
   }
 
-  snapshot(): Library { return { tracks: [...this.tracks.values()], ...this.preferences, saveFolder: this.saveFolderPath(), watchedFolders: [...this.watchedFolders] } }
+  snapshot(): Library { return { tracks: [...this.tracks.values()], ...this.preferences, saveFolder: this.saveFolderPath(), watchedFolders: [...this.watchedFolders], revision: this.revision } }
+
+  preferencesUpdate(): PreferencesUpdate {
+    const { liked, recent, playlists, tagEdits } = this.preferences
+    return { liked, recent, playlists, tagEdits, revision: this.revision }
+  }
 
   saveFolderPath(): string { return this.saveFolder || this.defaultSaveFolder }
 
@@ -194,8 +219,9 @@ export class LocalLibrary implements TrackFiles {
   }
 
   async persist(): Promise<void> {
+    this.revision++
     // Persist only an explicit choice so the default follows the OS music folder.
-    const snapshot = this.snapshot()
+    const { revision: _revision, ...snapshot } = this.snapshot()
     const discover = this.secretCodec ? encodeStoredDiscover(snapshot.discover, this.secretCodec.encrypt) : snapshot.discover
     const text = JSON.stringify({ version: 1, ...snapshot, discover, saveFolder: this.saveFolder })
     const write = async () => {
@@ -423,6 +449,12 @@ export class LocalLibrary implements TrackFiles {
   async savePreferences(value: unknown): Promise<void> {
     this.preferences = cleanPreferences(value, [...this.tracks.values()])
     await this.persist()
+  }
+
+  async patchPreferences(patch: unknown): Promise<PreferencesUpdate> {
+    if (!isPreferencesPatch(patch)) throw new Error("Preferências inválidas.")
+    await this.savePreferences(applyPreferencesPatch(this.preferences, patch))
+    return this.preferencesUpdate()
   }
 
   async exportPlaylist(file: string, ids: unknown): Promise<void> {

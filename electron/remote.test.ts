@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import type { PreferencesUpdate } from "../shared/types.ts"
 import { LocalLibrary, type SecretCodec } from "./library.ts"
 import { RemoteServerManager, cleanRemotePort, cleanTranscodeMaxMb } from "./remote.ts"
 
@@ -38,7 +39,7 @@ test("RemoteServerManager validates password, encrypts config, serves HTTP, and 
     isStarted: () => blockerStarted,
   }
 
-  let savedPrefsCount = 0
+  const savedUpdates: PreferencesUpdate[] = []
   const manager = new RemoteServerManager({
     dataDir,
     coversDir,
@@ -46,7 +47,7 @@ test("RemoteServerManager validates password, encrypts config, serves HTTP, and 
     enqueue: (action) => Promise.resolve().then(action),
     secretCodec: fakeSecretCodec(),
     powerSaveBlocker,
-    onPreferencesSaved: () => { savedPrefsCount++ },
+    onPreferencesSaved: (update) => { savedUpdates.push(update) },
     checkFfmpeg: async () => true,
     allowZeroPort: true,
   })
@@ -95,13 +96,25 @@ test("RemoteServerManager validates password, encrypts config, serves HTTP, and 
     })
     assert.equal(login.status, 200)
     const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!
-    const put = await fetch(`${baseUrl}/api/preferences`, {
-      method: "PUT",
+    const events = await fetch(`${baseUrl}/api/events`, { headers: { Cookie: cookie } })
+    const save = await fetch(`${baseUrl}/api/preferences`, {
+      method: "PATCH",
       headers: { "Content-Type": "application/json", Cookie: cookie },
-      body: JSON.stringify(library.snapshot()),
+      body: JSON.stringify({ playlists: { set: [{ id: "phone", name: "Do celular", trackIds: [] }], remove: [] } }),
     })
-    assert.equal(put.status, 204)
-    assert.equal(savedPrefsCount, 1)
+    assert.equal(save.status, 200)
+    assert.deepEqual(savedUpdates.map((update) => update.playlists[0].name), ["Do celular"])
+
+    // The desktop window's own saves reach remote clients through broadcast.
+    manager.broadcast("library:preferences", await library.patchPreferences({ playlists: { set: [], remove: ["phone"] } }))
+    assert.equal(savedUpdates.length, 1)
+    let received = ""
+    const decoder = new TextDecoder()
+    for await (const chunk of events.body!) {
+      received += decoder.decode(chunk, { stream: true })
+      if (received.includes('"playlists":[]')) break
+    }
+    assert.equal(received.match(/event: library:preferences/g)?.length, 2)
 
     // Toggling preventSleep off releases the blocker without dropping password.
     const noBlock = await manager.update({

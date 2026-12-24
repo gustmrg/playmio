@@ -5,12 +5,12 @@ import path from "node:path"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import type { ReadableStream as NodeReadableStream } from "node:stream/web"
-import type { AudioQuality, Preferences, YouTubeResolved } from "../shared/types.ts"
+import type { AudioQuality, PreferencesUpdate, YouTubeResolved } from "../shared/types.ts"
 import type { EventChannels } from "../shared/ipc.ts"
 import { audioResponse, fileAudioResponse } from "../electron/audio.ts"
 import { coverResponse } from "../electron/metadata.ts"
 import type { LocalLibrary } from "../electron/library.ts"
-import { isWithin } from "../electron/library.ts"
+import { isPreferencesPatch, isWithin } from "../electron/library.ts"
 import type { LiveStreams } from "../electron/live.ts"
 import { parseAudioQuality, type TranscodeCache } from "../electron/transcode.ts"
 import { clearSessionCookie, createSessionCookie, isAuthenticated, verifyPassword } from "./auth.ts"
@@ -39,7 +39,7 @@ const STATIC_TYPES: Record<string, string> = {
 
 const NO_CACHE_FILES = new Set(["index.html", "sw.js", "manifest.webmanifest"])
 
-export type ServerEvent = "library:tracks" | "library:moved"
+export type ServerEvent = "library:tracks" | "library:moved" | "library:preferences"
 
 export type RemoteYouTubeOptions = {
   resolve: (id: string, fresh?: boolean) => Promise<YouTubeResolved>
@@ -59,7 +59,9 @@ export type PlaymioServerOptions = {
   // Lets Electron share its single serialized mutation queue with the embedded
   // HTTP server so remote preference edits never race with desktop IPC writes.
   enqueue?: <T>(action: () => T | Promise<T>) => Promise<T>
-  onPreferencesSaved?: (preferences: Preferences) => void
+  // Called after an HTTP client changes preferences, so the host can update its
+  // own window. SSE clients have already been notified.
+  onPreferencesSaved?: (update: PreferencesUpdate) => void
 }
 
 export type PlaymioServer = {
@@ -182,6 +184,12 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
       if (client.writableEnded || client.destroyed) { sseClients.delete(client); continue }
       client.write(message)
     }
+  }
+
+  const preferencesSaved = () => {
+    const update = library.preferencesUpdate()
+    broadcast("library:preferences", update)
+    onPreferencesSaved?.(update)
   }
 
   // Keep SSE connections alive through proxies such as Tailscale Serve.
@@ -331,7 +339,7 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
         library,
         password,
         enqueue,
-        onPreferencesSaved,
+        onPreferencesSaved: preferencesSaved,
         media: { serveTrack, serveYouTube, serveLive, serveCover },
       })
       return
@@ -379,16 +387,20 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
       return
     }
 
-    if (pathname === "/api/preferences" && method === "PUT") {
+    if (pathname === "/api/preferences" && method === "PATCH") {
       const body = await readJsonBody(req, MAX_PREFERENCES_BYTES)
-      if (!body || typeof body !== "object" || Array.isArray(body)) {
+      if (!isPreferencesPatch(body)) {
         sendJson(res, 400, { error: "Preferências inválidas." })
         return
       }
-      await enqueue(() => library.savePreferences(body as Preferences))
-      onPreferencesSaved?.(library.snapshot())
-      res.writeHead(204)
-      res.end()
+      // Indexer settings are only edited in the desktop window.
+      const { discover: _discover, ...patch } = body
+      const revision = await enqueue(async () => {
+        const update = await library.patchPreferences(patch)
+        preferencesSaved()
+        return update.revision
+      })
+      sendJson(res, 200, { revision })
       return
     }
 

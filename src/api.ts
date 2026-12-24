@@ -1,9 +1,10 @@
-import type { AudioQuality, Library, Preferences, Track } from "../shared/types"
+import type { AudioQuality, Library, PreferencesPatch, PreferencesUpdate, Track } from "../shared/types"
 
 export type AppMode = "desktop" | "remote" | "browser"
 export type AuthStatus = { required: boolean; authenticated: boolean }
 
 const REMOTE_QUALITY_KEY = "playmio:remote-quality"
+const EVENTS_RETRY_MS = 5000
 
 export const isDesktop = () => Boolean(window.desktop)
 
@@ -69,14 +70,15 @@ export async function loadRemoteLibrary(): Promise<Library> {
   return res.json() as Promise<Library>
 }
 
-export async function saveRemotePreferences(preferences: Preferences): Promise<void> {
+export async function saveRemotePreferences(patch: PreferencesPatch): Promise<number> {
   const res = await fetch("./api/preferences", {
-    method: "PUT",
+    method: "PATCH",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(preferences),
+    body: JSON.stringify(patch),
   })
   if (!res.ok) throw new Error("Não foi possível salvar as alterações no servidor.")
+  return (await res.json() as { revision: number }).revision
 }
 
 export async function loginRemote(password: string): Promise<void> {
@@ -99,16 +101,36 @@ export async function logoutRemote(): Promise<void> {
   await fetch("./api/auth/logout", { method: "POST", credentials: "same-origin" })
 }
 
+// onReconnect runs when the stream opens after an interruption, during which
+// events may have been missed.
 export function subscribeRemoteEvents(handlers: {
   onTracks: (tracks: Track[]) => void
   onMoved: (moved: Record<string, string>) => void
+  onPreferences: (update: PreferencesUpdate) => void
+  onReconnect: () => void
 }): () => void {
-  const source = new EventSource("./api/events", { withCredentials: true })
-  source.addEventListener("library:tracks", (event) => {
-    try { handlers.onTracks(JSON.parse((event as MessageEvent<string>).data) as Track[]) } catch { /* ignore malformed event */ }
-  })
-  source.addEventListener("library:moved", (event) => {
-    try { handlers.onMoved(JSON.parse((event as MessageEvent<string>).data) as Record<string, string>) } catch { /* ignore malformed event */ }
-  })
-  return () => source.close()
+  let source: EventSource
+  let retry: number | undefined
+  let interrupted = false
+  const connect = () => {
+    source = new EventSource("./api/events", { withCredentials: true })
+    const listen = <T>(event: string, handler: (payload: T) => void) => source.addEventListener(event, (message) => {
+      try { handler(JSON.parse((message as MessageEvent<string>).data) as T) } catch { /* ignore malformed event */ }
+    })
+    listen("library:tracks", handlers.onTracks)
+    listen("library:moved", handlers.onMoved)
+    listen("library:preferences", handlers.onPreferences)
+    source.onopen = () => {
+      if (interrupted) handlers.onReconnect()
+      interrupted = false
+    }
+    source.onerror = () => {
+      interrupted = true
+      // The browser stops retrying after an HTTP error, such as a proxy's 502
+      // while the server restarts.
+      if (source.readyState === EventSource.CLOSED) retry = window.setTimeout(connect, EVENTS_RETRY_MS)
+    }
+  }
+  connect()
+  return () => { window.clearTimeout(retry); source.close() }
 }

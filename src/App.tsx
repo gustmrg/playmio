@@ -14,7 +14,8 @@ import { QueueSheet } from "@/components/QueueSheet"
 import { YoutubeImportSheet } from "@/components/YoutubeImportSheet"
 import { PlaylistEditorSheet } from "@/components/PlaylistEditorSheet"
 import { detectRemoteServer, getRemoteQuality, loadRemoteLibrary, logoutRemote, saveRemotePreferences, setRemoteQuality, subscribeRemoteEvents, type AppMode, type AuthStatus } from "@/api"
-import { albumKey, applyTagEdit, audioAccept, audioExtensions, buildAlbums, emptyLibrary, errorMessage, filterTracks, folderName, normalize, remapTrackIds, type AudioQuality, type ImportResult, type Library, type Playlist, type Preferences, type TagEdit, type TorrentProgress, type TorrentSaved, type Track } from "@/library"
+import { albumKey, applyTagEdit, audioAccept, audioExtensions, buildAlbums, emptyLibrary, errorMessage, filterTracks, folderName, normalize, type AudioQuality, type ImportResult, type Playlist, type TagEdit, type TorrentProgress, type TorrentSaved, type Track } from "@/library"
+import { pendingPatch, receiveLibrary, receiveMoves, receivePreferences, saveFailed, saveFinished, saveStarted } from "../shared/preferences"
 
 type View = "library" | "albums" | "folders" | "playlists" | "liked" | "recent" | "discover"
 const navigationGroups = [
@@ -35,7 +36,9 @@ const navigation: readonly { id: View; label: string }[] = navigationGroups.flat
 export default function App() {
   const [appMode, setAppMode] = useState<AppMode>(window.desktop ? "desktop" : "browser")
   const [auth, setAuth] = useState<AuthStatus>({ required: false, authenticated: true })
-  const [library, setLibrary] = useState<Library>(emptyLibrary)
+  const [library, setLibrary] = useState(emptyLibrary)
+  const libraryRef = useRef(library)
+  libraryRef.current = library
   const [loaded, setLoaded] = useState(false)
   const [view, setView] = useState<View>("library")
   const [folder, setFolder] = useState<string | null>(null)
@@ -72,7 +75,7 @@ export default function App() {
   const loadFromRemote = useCallback(async (isActive: () => boolean) => {
     try {
       const value = await loadRemoteLibrary()
-      if (isActive()) { setLibrary(value); setLoaded(true) }
+      if (isActive()) { setLibrary((current) => receiveLibrary(current, value)); setLoaded(true) }
     } catch {
       if (isActive()) notify("Não foi possível carregar a biblioteca do servidor.")
     }
@@ -82,7 +85,7 @@ export default function App() {
     let active = true
     if (window.desktop) {
       void window.desktop.loadLibrary()
-        .then((value) => { if (active) { setLibrary(value); setLoaded(true) } })
+        .then((value) => { if (active) { setLibrary((current) => receiveLibrary(current, value)); setLoaded(true) } })
         .catch(() => notify("Não foi possível carregar a biblioteca. Os dados salvos foram preservados; reabra o aplicativo para tentar novamente."))
     } else {
       void detectRemoteServer().then((status) => {
@@ -97,29 +100,44 @@ export default function App() {
   }, [notify, loadFromRemote])
 
   const { liked, recent, playlists, volume, discover, tagEdits, viewMode } = library
-  // Debounce preference writes (e.g. dragging the volume slider) and flush on
-  // unload so rapid edits do not rewrite the library JSON on every frame.
   const canPersist = appMode === "desktop" || (appMode === "remote" && auth.authenticated)
-  const pendingPreferences = useRef<Preferences | null>(null)
+  const savingPreferences = useRef(false)
   const savePreferencesTimer = useRef<number | undefined>(undefined)
-  const skipInitialPreferencesSave = useRef(true)
-  const flushPreferences = useCallback(() => {
-    window.clearTimeout(savePreferencesTimer.current)
-    savePreferencesTimer.current = undefined
-    const next = pendingPreferences.current
-    if (!next || !canPersist) return
-    pendingPreferences.current = null
-    const save = window.desktop ? window.desktop.savePreferences(next) : saveRemotePreferences(next)
-    void save.catch(() => notify(window.desktop ? "Não foi possível salvar as alterações da biblioteca neste computador." : "Não foi possível salvar as alterações no servidor."))
+  const savePreferences = useCallback(async () => {
+    const patch = pendingPatch(libraryRef.current)
+    if (!patch || !canPersist || savingPreferences.current) return
+    // One save at a time: requests can overtake each other on the network.
+    savingPreferences.current = true
+    setLibrary((value) => saveStarted(value, patch))
+    try {
+      const revision = await (window.desktop ? window.desktop.savePreferences(patch) : saveRemotePreferences(patch))
+      setLibrary((value) => saveFinished(value, revision))
+      // Edits made meanwhile were held back by the save in progress.
+      window.clearTimeout(savePreferencesTimer.current)
+      savePreferencesTimer.current = window.setTimeout(() => void savePreferences(), 300)
+    } catch {
+      setLibrary(saveFailed)
+      notify(window.desktop ? "Não foi possível salvar as alterações da biblioteca neste computador." : "Não foi possível salvar as alterações no servidor.")
+    } finally {
+      savingPreferences.current = false
+    }
   }, [notify, canPersist])
 
+  // Debounce preference writes (e.g. dragging the volume slider). Updates from
+  // the server also run this, but leave nothing pending to save.
   useEffect(() => {
-    if (!loaded || !canPersist) return
-    if (skipInitialPreferencesSave.current) { skipInitialPreferencesSave.current = false; return }
-    pendingPreferences.current = { liked, recent, playlists, volume, discover, tagEdits, viewMode }
     window.clearTimeout(savePreferencesTimer.current)
-    savePreferencesTimer.current = window.setTimeout(flushPreferences, 300)
-  }, [loaded, canPersist, liked, recent, playlists, volume, discover, tagEdits, viewMode, flushPreferences])
+    savePreferencesTimer.current = window.setTimeout(() => void savePreferences(), 300)
+  }, [liked, recent, playlists, volume, discover, tagEdits, viewMode, savePreferences])
+
+  // Sends what is left without waiting for a save in progress; for when the
+  // page or the session is about to end.
+  const flushPreferences = useCallback(() => {
+    window.clearTimeout(savePreferencesTimer.current)
+    const patch = pendingPatch(libraryRef.current)
+    if (!patch || !canPersist) return
+    void (window.desktop ? window.desktop.savePreferences(patch) : saveRemotePreferences(patch)).catch(() => { /* nothing is left to retry it */ })
+  }, [canPersist])
 
   useEffect(() => {
     window.addEventListener("beforeunload", flushPreferences)
@@ -135,37 +153,31 @@ export default function App() {
 
   // Files renamed or moved inside a watched folder get new ids; favorites,
   // playlists, and the queue follow them before the next preferences save.
-  useEffect(() => {
-    const subscribe = window.desktop?.onLibraryMoved
-    if (!subscribe) return
-    return subscribe((moved) => {
-      setLibrary((value) => remapTrackIds(value, moved))
-      setQueue((ids) => [...new Set(ids.map((id) => Object.hasOwn(moved, id) ? moved[id] : id))])
-    })
+  const followMoves = useCallback((moved: Record<string, string>) => {
+    setLibrary((value) => receiveMoves(value, moved))
+    setQueue((ids) => [...new Set(ids.map((id) => Object.hasOwn(moved, id) ? moved[id] : id))])
   }, [])
+  useEffect(() => window.desktop?.onLibraryMoved(followMoves), [followMoves])
 
-  // Sync playlists, favorites, and tag edits saved by a connected mobile client
-  // without re-triggering a redundant desktop preferences save.
-  useEffect(() => {
-    const subscribe = window.desktop?.onLibraryPreferences
-    if (!subscribe) return
-    return subscribe((preferences) => {
-      skipInitialPreferencesSave.current = true
-      setLibrary((value) => ({ ...value, ...preferences }))
-    })
-  }, [])
+  // Playlists, favorites, and tag edits saved by a connected mobile client.
+  useEffect(() => window.desktop?.onLibraryPreferences((update) => setLibrary((value) => receivePreferences(value, update))), [])
 
-  // Subscribe to watched-folder updates over SSE when connected to a Playmio server.
+  // Library changes pushed over SSE when connected to a Playmio server.
   useEffect(() => {
     if (appMode !== "remote" || !auth.authenticated) return
-    return subscribeRemoteEvents({
+    let active = true
+    const unsubscribe = subscribeRemoteEvents({
       onTracks: (tracks) => setLibrary((value) => ({ ...value, tracks })),
-      onMoved: (moved) => {
-        setLibrary((value) => remapTrackIds(value, moved))
-        setQueue((ids) => [...new Set(ids.map((id) => Object.hasOwn(moved, id) ? moved[id] : id))])
+      onMoved: followMoves,
+      onPreferences: (update) => setLibrary((value) => receivePreferences(value, update)),
+      onReconnect: () => {
+        // The server may have restarted, which also restarts its revisions.
+        setLibrary((value) => ({ ...value, revision: 0 }))
+        void loadFromRemote(() => active)
       },
     })
-  }, [appMode, auth.authenticated])
+    return () => { active = false; unsubscribe() }
+  }, [appMode, auth.authenticated, followMoves, loadFromRemote])
 
   useEffect(() => () => { for (const track of browserTracks.current.values()) if (track.url) URL.revokeObjectURL(track.url) }, [])
 
@@ -430,7 +442,6 @@ export default function App() {
     return (
       <LoginScreen
         onAuthenticated={() => {
-          skipInitialPreferencesSave.current = true
           setAuth({ required: true, authenticated: true })
           void loadFromRemote(() => true)
         }}

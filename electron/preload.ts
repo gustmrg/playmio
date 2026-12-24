@@ -28,7 +28,7 @@ const desktop: DesktopApi = {
   openFolder: () => invoke("library:folder"),
   importPlaylist: () => invoke("library:import-playlist"),
   exportPlaylist: (ids) => invoke("library:export-playlist", ids),
-  savePreferences: (preferences) => invoke("library:preferences", preferences),
+  savePreferences: (patch) => invoke("library:preferences", patch),
   addYoutube: (text, name) => invoke("youtube:add", text, name),
   resolveYoutube: (id, fresh) => invoke("youtube:resolve", id, fresh === true),
   stopLive: (session) => invoke("youtube:stop-live", session),
