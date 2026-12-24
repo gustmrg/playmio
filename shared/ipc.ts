@@ -1,5 +1,5 @@
 import type {
-  DiscoverResult, DiscoverSettings, DiscoverTest, ImportResult, Library, MissingRemoved, Preferences, PreparedTorrentTrack,
+  DiscoverResult, DiscoverSettings, DiscoverTest, ImportResult, Library, MissingRemoved, PreferencesPatch, PreferencesUpdate, PreparedTorrentTrack,
   RemoteAccessState, RemoteAccessUpdate, SaveStarted, TailscaleStatus, TorrentExpansion, TorrentProgress, TorrentSaved, Track, UpdateState, YouTubeResolved,
 } from "./types.ts"
 
@@ -15,7 +15,8 @@ export interface InvokeChannels {
   "library:folder": { args: []; result: ImportResult | null }
   "library:import-playlist": { args: []; result: ImportResult | null }
   "library:export-playlist": { args: [ids: string[]]; result: boolean }
-  "library:preferences": { args: [preferences: Preferences]; result: void }
+  // Applies what the window changed and returns the resulting revision.
+  "library:preferences": { args: [patch: PreferencesPatch]; result: number }
   "library:save-folder": { args: []; result: string | null }
   // Stops watching a folder; its tracks stay. Returns the watched folders.
   "library:unwatch-folder": { args: [folder: string]; result: string[] }
@@ -65,8 +66,9 @@ export interface EventChannels {
   // Old track id → new track id for files renamed or moved inside watched
   // folders, so favorites, playlists, and tag edits follow them.
   "library:moved": Record<string, string>
-  // Pushed when a remote client updates playlists, favorites, or tag edits.
-  "library:preferences": Preferences
+  // Pushed when favorites, history, playlists, or tag edits change outside the
+  // window: a remote client saved them or missing tracks were removed.
+  "library:preferences": PreferencesUpdate
   "torrent:progress": TorrentProgress[]
   "torrent:saved": TorrentSaved
   "update:state": UpdateState

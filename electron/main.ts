@@ -158,7 +158,16 @@ handle("library:unwatch-folder", async (_win, folder) => {
   watchers?.sync(folders)
   return folders
 })
-handle("library:remove-missing", () => library.removeMissing())
+handle("library:remove-missing", async () => {
+  const result = await library.removeMissing()
+  if (result.removed.length) {
+    const update = library.preferencesUpdate()
+    broadcast("library:tracks", result.tracks)
+    broadcast("library:preferences", update)
+    remote?.broadcast("library:preferences", update)
+  }
+  return result
+})
 handle("library:import-playlist", async (win) => {
   const selection = await dialog.showOpenDialog(win, { title: "Importar playlist local", defaultPath: startIn(), properties: ["openFile"], filters: [{ name: "Playlist UTF-8", extensions: ["m3u8", "m3u"] }] })
   if (selection.canceled) return null
@@ -172,7 +181,13 @@ handle("library:export-playlist", async (win, ids) => {
   await library.exportPlaylist(selection.filePath, ids)
   return true
 })
-handle("library:preferences", (_win, preferences) => library.savePreferences(preferences))
+// The window is not sent its own save back: it may show favorites and history
+// of torrent tracks, which exist only there and are not stored.
+handle("library:preferences", async (_win, patch) => {
+  const update = await library.patchPreferences(patch)
+  remote?.broadcast("library:preferences", update)
+  return update.revision
+})
 handle("library:save-folder", async (win) => {
   const selection = await dialog.showOpenDialog(win, { title: "Pasta para músicas salvas", defaultPath: library.saveFolderPath(), properties: ["openDirectory", "createDirectory"] })
   return selection.canceled ? null : library.setSaveFolder(selection.filePaths[0])
@@ -405,7 +420,7 @@ app.whenReady().then(async () => {
       isStarted: (id) => powerSaveBlocker.isStarted(id),
     },
     youtube: { resolve: resolveRemoteYouTube, lives: remoteLives },
-    onPreferencesSaved: (preferences) => broadcast("library:preferences", preferences),
+    onPreferencesSaved: (update) => broadcast("library:preferences", update),
     onChange: (state) => broadcast("remote:state", state),
   })
   ready.then(() => remote?.load()).catch((error: Error) => console.error("Unable to start remote server:", error.message))

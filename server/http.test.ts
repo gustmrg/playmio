@@ -7,7 +7,8 @@ import path from "node:path"
 import { createHash } from "node:crypto"
 import { PassThrough } from "node:stream"
 import type { ChildProcess } from "node:child_process"
-import type { Library } from "../shared/types.ts"
+import type { Library, PreferencesPatch, PreferencesUpdate } from "../shared/types.ts"
+import { diffPreferences } from "../shared/preferences.ts"
 import { LocalLibrary } from "../electron/library.ts"
 import { TranscodeCache } from "../electron/transcode.ts"
 import { LiveStreams, type Spawn } from "../electron/live.ts"
@@ -76,6 +77,12 @@ async function makeFixture(options: {
   return { root, dataDir, baseUrl, track, audioBytes, coverName, coverBytes, playmio, library, cleanup }
 }
 
+const patchPreferences = (baseUrl: string, patch: unknown) => fetch(`${baseUrl}/api/preferences`, {
+  method: "PATCH",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(patch),
+})
+
 test("serves health, library, preferences, byte-range audio, and covers", async () => {
   const fx = await makeFixture({ withStatic: true })
   try {
@@ -93,25 +100,21 @@ test("serves health, library, preferences, byte-range audio, and covers", async 
     assert.equal(lib.tracks[0].id, fx.track.id)
 
     // Save preferences and verify persistence.
-    const nextPrefs = {
+    const saveRes = await patchPreferences(fx.baseUrl, diffPreferences(lib, {
+      ...lib,
       liked: [fx.track.id],
       recent: [fx.track.id],
       playlists: [{ id: "pl-1", name: "Academia", trackIds: [fx.track.id] }],
       volume: 0.85,
       viewMode: "grid",
-      discover: lib.discover,
-      tagEdits: {},
-    }
-    const saveRes = await fetch(`${fx.baseUrl}/api/preferences`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(nextPrefs),
-    })
-    assert.equal(saveRes.status, 204)
+    }))
+    assert.equal(saveRes.status, 200)
 
     const libAfter = await (await fetch(`${fx.baseUrl}/api/library`)).json() as Library
     assert.deepEqual(libAfter.liked, [fx.track.id])
     assert.equal(libAfter.playlists[0].name, "Academia")
+    assert.equal(libAfter.volume, 0.85)
+    assert.equal((await saveRes.json() as { revision: number }).revision, libAfter.revision)
 
     // Full track response.
     const full = await fetch(`${fx.baseUrl}/media/track/${fx.track.id}`)
@@ -404,6 +407,146 @@ test("streams YouTube lives via /media/live/:id and kills ffmpeg when client dis
     assert.equal(killed, "SIGKILL")
   } finally {
     lives.stopAll()
+    await fx.cleanup()
+  }
+})
+
+// Collects the preference updates pushed over SSE until the reader is closed.
+async function openPreferenceEvents(baseUrl: string) {
+  const controller = new AbortController()
+  const res = await fetch(`${baseUrl}/api/events`, { signal: controller.signal })
+  const reader = res.body!.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+  const next = async (): Promise<{ raw: string; update: PreferencesUpdate }> => {
+    for (;;) {
+      const end = buffer.indexOf("\n\n")
+      if (end >= 0) {
+        const message = buffer.slice(0, end)
+        buffer = buffer.slice(end + 2)
+        if (!message.startsWith("event: library:preferences\n")) continue
+        const raw = message.slice(message.indexOf("data: ") + 6)
+        return { raw, update: JSON.parse(raw) as PreferencesUpdate }
+      }
+      const { value, done } = await reader.read()
+      if (done) throw new Error("SSE stream ended")
+      buffer += decoder.decode(value, { stream: true })
+    }
+  }
+  return { next, close: () => controller.abort() }
+}
+
+test("a stale client keeps playlists, favorites, and tag edits saved by other clients", async () => {
+  const fx = await makeFixture()
+  try {
+    const { id } = fx.track
+    const stale = await (await fetch(`${fx.baseUrl}/api/library`)).json() as Library
+    await fetch(`${fx.baseUrl}/rest/createPlaylist.view?u=x&p=x&f=json&name=Academia&songId=${id}`)
+    await fetch(`${fx.baseUrl}/rest/star.view?u=x&p=x&f=json&id=${id}`)
+    await fx.library.savePreferences({ ...fx.library.preferences, tagEdits: { [id]: { album: "Editado" } } })
+
+    const res = await patchPreferences(fx.baseUrl, diffPreferences(stale, { ...stale, recent: [id] }))
+    assert.equal(res.status, 200)
+
+    const after = await (await fetch(`${fx.baseUrl}/api/library`)).json() as Library
+    assert.deepEqual(after.recent, [id])
+    assert.deepEqual(after.playlists.map((playlist) => playlist.name), ["Academia"])
+    assert.deepEqual(after.liked, [id])
+    assert.deepEqual(after.tagEdits, { [id]: { album: "Editado" } })
+  } finally {
+    await fx.cleanup()
+  }
+})
+
+test("a deleted playlist stays deleted when a stale client saves", async () => {
+  const fx = await makeFixture()
+  try {
+    const { id } = fx.track
+    await patchPreferences(fx.baseUrl, { playlists: { set: [{ id: "p1", name: "Um", trackIds: [id] }, { id: "p2", name: "Dois", trackIds: [] }], remove: [] } })
+    const stale = await (await fetch(`${fx.baseUrl}/api/library`)).json() as Library
+    await fetch(`${fx.baseUrl}/rest/deletePlaylist.view?u=x&p=x&f=json&id=p1`)
+
+    await patchPreferences(fx.baseUrl, diffPreferences(stale, { ...stale, liked: [id], playlists: stale.playlists.map((item) => item.id === "p2" ? { ...item, trackIds: [id] } : item) }))
+    assert.deepEqual(fx.library.preferences.playlists, [{ id: "p2", name: "Dois", trackIds: [id] }])
+    assert.deepEqual(fx.library.preferences.liked, [id])
+
+    // The deletions are on disk too.
+    const reloaded = new LocalLibrary(path.join(fx.dataDir, "library.json"))
+    await reloaded.load()
+    assert.deepEqual(reloaded.preferences.playlists.map((playlist) => playlist.id), ["p2"])
+  } finally {
+    await fx.cleanup()
+  }
+})
+
+test("pushes PWA and Subsonic preference changes over SSE, once and without device or indexer settings", async () => {
+  const fx = await makeFixture()
+  const events = await openPreferenceEvents(fx.baseUrl)
+  try {
+    const { id } = fx.track
+    await fx.library.savePreferences({ ...fx.library.preferences, discover: { provider: "torznab", url: "http://indexer.test", apiKey: "secret-key", categories: "3000" } })
+
+    const saved = await (await patchPreferences(fx.baseUrl, { liked: { add: [id], remove: [] }, volume: 0.1 })).json() as { revision: number }
+    const first = await events.next()
+    assert.deepEqual(first.update, { liked: [id], recent: [], playlists: [], tagEdits: {}, revision: saved.revision })
+    assert.ok(!first.raw.includes("secret-key"))
+
+    // The next event is the Subsonic change, so the first one was not repeated.
+    await fetch(`${fx.baseUrl}/rest/createPlaylist.view?u=x&p=x&f=json&name=Academia&songId=${id}`)
+    const second = await events.next()
+    assert.deepEqual(second.update.playlists.map(({ name, trackIds }) => ({ name, trackIds })), [{ name: "Academia", trackIds: [id] }])
+    assert.ok(second.update.revision > first.update.revision)
+
+    await fetch(`${fx.baseUrl}/rest/scrobble.view?u=x&p=x&f=json&id=${id}`)
+    assert.deepEqual((await events.next()).update.recent, [id])
+    await fetch(`${fx.baseUrl}/rest/unstar.view?u=x&p=x&f=json&id=${id}`)
+    assert.deepEqual((await events.next()).update.liked, [])
+    const [playlist] = second.update.playlists
+    await fetch(`${fx.baseUrl}/rest/updatePlaylist.view?u=x&p=x&f=json&playlistId=${playlist.id}&name=Treino`)
+    assert.equal((await events.next()).update.playlists[0].name, "Treino")
+    await fetch(`${fx.baseUrl}/rest/deletePlaylist.view?u=x&p=x&f=json&id=${playlist.id}`)
+    assert.deepEqual((await events.next()).update.playlists, [])
+  } finally {
+    events.close()
+    await fx.cleanup()
+  }
+})
+
+test("rejects malformed patches and full documents, and cleans the rest", async () => {
+  const fx = await makeFixture()
+  try {
+    const { id } = fx.track
+    await patchPreferences(fx.baseUrl, { liked: { add: [id], remove: [] }, playlists: { set: [{ id: "p1", name: "Um", trackIds: [id] }], remove: [] } })
+    const before = structuredClone(fx.library.preferences)
+    const full = await (await fetch(`${fx.baseUrl}/api/library`)).json() as Library
+
+    // An open tab with the previous version fails to save.
+    const oldTab = await fetch(`${fx.baseUrl}/api/preferences`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...full, playlists: [] }) })
+    assert.equal(oldTab.status, 404)
+    const malformed: unknown[] = [
+      full, null, [], "x",
+      { liked: [id] },
+      { liked: { add: [id] } },
+      { recent: [1] },
+      { playlists: { set: [{ id: "p1", name: " ", trackIds: [] }], remove: [] } },
+      { playlists: { set: [{ id: "p1", name: "Um" }], remove: [] } },
+      { tagEdits: { set: { [id]: null }, remove: [] } },
+      { volume: "alto" },
+      { viewMode: "mosaic" },
+    ]
+    for (const body of malformed) assert.equal((await patchPreferences(fx.baseUrl, body)).status, 400, JSON.stringify(body))
+    assert.deepEqual(fx.library.preferences, before)
+
+    // Unknown tracks are dropped, values bounded, and indexer settings ignored.
+    const cleaned = await patchPreferences(fx.baseUrl, {
+      liked: { add: ["unknown"], remove: [] },
+      tagEdits: { set: { unknown: { album: "x" }, [id]: { album: "Editado", extra: 1 } }, remove: [] },
+      volume: 7,
+      discover: { provider: "torznab", url: "http://evil.test", apiKey: "stolen" } satisfies Partial<PreferencesPatch["discover"]>,
+    })
+    assert.equal(cleaned.status, 200)
+    assert.deepEqual(fx.library.preferences, { ...before, tagEdits: { [id]: { album: "Editado" } }, volume: 1 })
+  } finally {
     await fx.cleanup()
   }
 })

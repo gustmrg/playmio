@@ -1,7 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import path from "node:path"
-import type { AudioQuality, Preferences, TagEdit, Track } from "../shared/types.ts"
+import type { AudioQuality, TagEdit, Track } from "../shared/types.ts"
 import { contentTypes } from "../electron/audio.ts"
 import type { LocalLibrary } from "../electron/library.ts"
 import { verifyPassword } from "./auth.ts"
@@ -22,7 +22,7 @@ export type SubsonicContext = {
   library: LocalLibrary
   password: string
   enqueue: <T>(action: () => T | Promise<T>) => Promise<T>
-  onPreferencesSaved?: (preferences: Preferences) => void
+  onPreferencesSaved: () => void
   media: SubsonicMediaHandlers
 }
 
@@ -633,7 +633,7 @@ export async function handleSubsonicRequest(
         ? current.playlists.map((p) => p.id === id ? { ...p, name: name || p.name, trackIds: songIds } : p)
         : [...current.playlists, { id, name, trackIds: songIds }]
       await ctx.library.savePreferences({ ...current, playlists: updated })
-      ctx.onPreferencesSaved?.(ctx.library.snapshot())
+      ctx.onPreferencesSaved()
       return id
     })
     const refreshed = buildCatalog(ctx.library)
@@ -666,7 +666,7 @@ export async function handleSubsonicRequest(
       const nextName = (params.get("name") || "").trim() || target.name
       const nextPlaylists = current.playlists.map((p) => p.id === playlistId ? { ...p, name: nextName, trackIds: [...kept, ...additions] } : p)
       await ctx.library.savePreferences({ ...current, playlists: nextPlaylists })
-      ctx.onPreferencesSaved?.(ctx.library.snapshot())
+      ctx.onPreferencesSaved()
       return true
     })
     if (!found) { sendError(res, params, 70, "Playlist not found."); return }
@@ -680,7 +680,7 @@ export async function handleSubsonicRequest(
     await ctx.enqueue(async () => {
       const current = ctx.library.snapshot()
       await ctx.library.savePreferences({ ...current, playlists: current.playlists.filter((p) => p.id !== id) })
-      ctx.onPreferencesSaved?.(ctx.library.snapshot())
+      ctx.onPreferencesSaved()
     })
     sendSubsonic(res, params, {})
     return
@@ -710,7 +710,7 @@ export async function handleSubsonicRequest(
         ? [...new Set([...current.liked, ...ids])]
         : current.liked.filter((id) => !ids.has(id))
       await ctx.library.savePreferences({ ...current, liked })
-      ctx.onPreferencesSaved?.(ctx.library.snapshot())
+      ctx.onPreferencesSaved()
     })
     sendSubsonic(res, params, {})
     return
@@ -724,7 +724,7 @@ export async function handleSubsonicRequest(
         const current = ctx.library.snapshot()
         const recent = [id, ...current.recent.filter((item) => item !== id)].slice(0, 100)
         await ctx.library.savePreferences({ ...current, recent })
-        ctx.onPreferencesSaved?.(ctx.library.snapshot())
+        ctx.onPreferencesSaved()
       })
     }
     sendSubsonic(res, params, {})

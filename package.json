@@ -18,7 +18,7 @@
     "start": "npm run dev",
     "dist": "npm run build && electron-builder",
     "typecheck": "tsc -b --pretty false",
-    "test": "node --test \"electron/*.test.ts\" \"server/*.test.ts\""
+    "test": "node --test \"electron/*.test.ts\" \"server/*.test.ts\" \"shared/*.test.ts\""
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

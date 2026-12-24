@@ -8,7 +8,7 @@ npm run dev          # Vite + Electron; the main process rebuilds and restarts o
 npm run dev:web      # web preview at http://127.0.0.1:5173
 npm run server       # headless HTTP server for local/remote streaming
 npm run typecheck    # renderer, main process, preload, server, and IPC contract
-npm test             # Node tests (electron/*.test.ts and server/*.test.ts)
+npm test             # Node tests (*.test.ts in electron/, server/, and shared/)
 npm run build        # interface into dist/, main process and preload into dist-electron/
 npm run dist         # packaging into release/
 ```
@@ -50,6 +50,8 @@ shared/
   types.ts           data shared by the main process and the interface
   ipc.ts             the IPC contract and the window.desktop API
   messages.ts        interface text used by both the main process and the interface
+  preferences.ts     preference patches and how clients merge updates
+  *.test.ts          tests, run directly by Node
 dist-electron/       bundled main.cjs and preload.cjs (generated)
 build/
   icon.png           app icon used by electron-builder (Windows and Linux)

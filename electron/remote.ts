@@ -2,7 +2,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { EventChannels } from "../shared/ipc.ts"
-import type { Preferences, RemoteAccessSettings, RemoteAccessState, RemoteAccessUpdate } from "../shared/types.ts"
+import type { PreferencesUpdate, RemoteAccessSettings, RemoteAccessState, RemoteAccessUpdate } from "../shared/types.ts"
 import { loadOrCreateSessionSecret } from "../server/auth.ts"
 import { createPlaymioServer, type PlaymioServer, type RemoteYouTubeOptions, type ServerEvent } from "../server/http.ts"
 import type { LocalLibrary, SecretCodec } from "./library.ts"
@@ -93,7 +93,7 @@ export type RemoteServerManagerOptions = {
   powerSaveBlocker?: PowerSaveBlockerAdapter
   transcoder?: TranscodeCache
   youtube?: RemoteYouTubeOptions
-  onPreferencesSaved?: (preferences: Preferences) => void
+  onPreferencesSaved?: (update: PreferencesUpdate) => void
   onChange?: (state: RemoteAccessState) => void
   checkFfmpeg?: () => Promise<boolean>
   networkInterfaces?: () => ReturnType<typeof os.networkInterfaces>
@@ -111,7 +111,7 @@ export class RemoteServerManager {
   private readonly powerSaveBlocker?: PowerSaveBlockerAdapter
   readonly transcoder: TranscodeCache
   private readonly youtube?: RemoteYouTubeOptions
-  private readonly onPreferencesSaved?: (preferences: Preferences) => void
+  private readonly onPreferencesSaved?: (update: PreferencesUpdate) => void
   private readonly onChange?: (state: RemoteAccessState) => void
   private readonly checkFfmpeg: () => Promise<boolean>
   private readonly networkInterfaces: () => ReturnType<typeof os.networkInterfaces>

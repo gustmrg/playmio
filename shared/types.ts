@@ -19,9 +19,25 @@ export type DiscoverResult = { title: string; artist: string; album: string; yea
 export type DiscoverTest = { ok: true; hint: string }
 
 export type Preferences = { liked: string[]; recent: string[]; playlists: Playlist[]; volume: number; viewMode: "list" | "grid"; discover: DiscoverSettings; tagEdits: Record<string, TagEdit> }
+// What a client changed since the state it last synced, applied by the writer
+// to the current preferences. Deletions are explicit, recent lists the ids to
+// move to the front, and set replaces a whole playlist or track edit.
+export type PreferencesPatch = {
+  liked?: { add: string[]; remove: string[] }
+  recent?: string[]
+  playlists?: { set: Playlist[]; remove: string[] }
+  tagEdits?: { set: Record<string, TagEdit>; remove: string[] }
+  volume?: number
+  viewMode?: Preferences["viewMode"]
+  discover?: DiscoverSettings
+}
+// Preferences pushed to clients. Volume and view mode belong to each device,
+// and discover holds the indexer API key, so none of them is included.
+export type PreferencesUpdate = Pick<Preferences, "liked" | "recent" | "playlists" | "tagEdits"> & { revision: number }
 // watchedFolders are the folders added with "Adicionar pasta", kept in sync
-// with the disk by the main process.
-export type Library = Preferences & { tracks: Track[]; saveFolder: string; watchedFolders: string[] }
+// with the disk by the main process. revision grows with every library write
+// and restarts with the process; clients use it to discard late updates.
+export type Library = Preferences & { tracks: Track[]; saveFolder: string; watchedFolders: string[]; revision: number }
 export type ImportResult = { tracks: Track[]; imported: string[]; skipped: number; playlist?: Playlist; watchedFolders?: string[] }
 export type MissingRemoved = { tracks: Track[]; removed: string[] }
 

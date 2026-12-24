@@ -80,6 +80,8 @@ To connect:
 
 Supported features include artists, albums, songs, tag edits, cover art, search, favorites (`star`/`unstar`), recents (`scrobble`), playlist CRUD, YouTube tracks, and `maxBitRate` transcoding.
 
+Playlists, favorites, recents, and tag edits changed on one device appear on the others while they are connected, and a phone catches up when it reconnects. If two devices edit the same playlist at the same time, the last one to save wins.
+
 ## Running locally without Docker
 
 ```bash
