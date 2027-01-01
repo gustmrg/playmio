@@ -3,7 +3,7 @@ import { AUDIO_ACCEPT, AUDIO_EXTENSION_PATTERN } from "../shared/audio"
 import type { ClientLibrary } from "../shared/preferences"
 import { coverMediaUrl } from "./api"
 
-export type { AudioQuality, TrackTags, Track, TagEdit, Playlist, DiscoverProvider, DiscoverConnection, DiscoverSettings, Preferences, Library, ImportResult, DiscoverResult, TorrentFile, TorrentExpansion, PreparedTorrentTrack, SaveProgress, TorrentProgress, SaveStarted, TorrentSaved, TranscodeCacheStats, RemoteAccessSettings, RemoteAccessUpdate, RemoteAccessState, TailscaleStatus, UpdateState } from "../shared/types"
+export type { AudioQuality, TrackTags, Track, TagEdit, Playlist, DiscoverProvider, DiscoverConnection, DiscoverSettings, DiscoverTest, Preferences, Library, ImportResult, DiscoverResult, TorrentFile, TorrentExpansion, PreparedTorrentTrack, SaveProgress, TorrentProgress, SaveStarted, TorrentSaved, TranscodeCacheStats, RemoteAccessSettings, RemoteAccessUpdate, RemoteAccessState, TailscaleStatus, UpdateState } from "../shared/types"
 export type Album = { key: string; title: string; artist: string; year?: number; cover?: string; trackIds: string[] }
 export const INDEXER_GUIDE_URL = "https://github.com/gustmrg/playmio/blob/main/docs/installation.md#indexer-discover"
 export const emptyLibrary: ClientLibrary = { tracks: [], liked: [], recent: [], playlists: [], tagEdits: {}, volume: 0.7, viewMode: "list", discover: { provider: "torznab", url: "", apiKey: "", categories: "3000", profiles: {}, noticeAccepted: false }, saveFolder: "", watchedFolders: [], revision: 0, base: null, sent: null }

@@ -5,14 +5,16 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { createHash } from "node:crypto"
-import { PassThrough } from "node:stream"
+import { PassThrough, Readable } from "node:stream"
 import type { ChildProcess } from "node:child_process"
-import type { Library, PreferencesPatch, PreferencesUpdate } from "../shared/types.ts"
+import type { Instance as WebTorrentClient } from "webtorrent"
+import type { DiscoverSettings, Library, PreferencesPatch, PreferencesUpdate, TorrentSaved } from "../shared/types.ts"
 import { diffPreferences } from "../shared/preferences.ts"
 import { LocalLibrary } from "../electron/library.ts"
 import { TranscodeCache } from "../electron/transcode.ts"
 import { LiveStreams, type Spawn } from "../electron/live.ts"
-import { createPlaymioServer, type RemoteYouTubeOptions } from "./http.ts"
+import { TorrentEngine } from "../electron/torrent.ts"
+import { createPlaymioServer, type RemoteDiscoverOptions, type RemoteYouTubeOptions } from "./http.ts"
 import { loadOrCreateSessionSecret, verifySessionToken, signSession } from "./auth.ts"
 
 async function makeFixture(options: {
@@ -20,10 +22,12 @@ async function makeFixture(options: {
   withStatic?: boolean
   transcoder?: (dataDir: string) => TranscodeCache
   youtube?: RemoteYouTubeOptions
+  discover?: (dataDir: string) => RemoteDiscoverOptions
 } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "playmio-server-test-"))
   const musicDir = path.join(root, "music")
   const dataDir = path.join(root, "data")
+  const saveDir = path.join(dataDir, "downloads")
   const coversDir = path.join(dataDir, "covers")
   const staticDir = options.withStatic ? path.join(root, "dist") : undefined
   await fs.mkdir(musicDir, { recursive: true })
@@ -46,7 +50,7 @@ async function makeFixture(options: {
     await fs.writeFile(path.join(staticDir, "assets", "app.js"), "console.log('ok')")
   }
 
-  const library = new LocalLibrary(path.join(dataDir, "library.json"), { coversDir })
+  const library = new LocalLibrary(path.join(dataDir, "library.json"), { coversDir, defaultSaveFolder: saveDir })
   await library.load()
   const imported = await library.addFolder(musicDir)
   const track = imported.tracks[0]
@@ -54,6 +58,7 @@ async function makeFixture(options: {
 
   const sessionSecret = options.password ? await loadOrCreateSessionSecret(dataDir) : ""
   const transcoder = options.transcoder?.(dataDir)
+  const discover = options.discover?.(dataDir)
   const playmio = createPlaymioServer({
     library,
     coversDir,
@@ -63,6 +68,7 @@ async function makeFixture(options: {
     heartbeatMs: 0,
     transcoder,
     youtube: options.youtube,
+    discover,
   })
   await new Promise<void>((resolve) => playmio.server.listen(0, "127.0.0.1", () => resolve()))
   const address = playmio.server.address()
@@ -71,10 +77,11 @@ async function makeFixture(options: {
 
   const cleanup = async () => {
     await playmio.close()
+    await discover?.torrents.destroy()
     await fs.rm(root, { recursive: true, force: true })
   }
 
-  return { root, dataDir, baseUrl, track, audioBytes, coverName, coverBytes, playmio, library, cleanup }
+  return { root, dataDir, saveDir, baseUrl, track, audioBytes, coverName, coverBytes, playmio, library, discover, cleanup }
 }
 
 const patchPreferences = (baseUrl: string, patch: unknown) => fetch(`${baseUrl}/api/preferences`, {
@@ -546,6 +553,243 @@ test("rejects malformed patches and full documents, and cleans the rest", async 
     })
     assert.equal(cleaned.status, 200)
     assert.deepEqual(fx.library.preferences, { ...before, tagEdits: { [id]: { album: "Editado" } }, volume: 1 })
+  } finally {
+    await fx.cleanup()
+  }
+})
+
+function makeFakeWebTorrentClient(files: { name: string; path: string; data: Buffer }[], infoHash = "0123456789abcdef0123456789abcdef01234567"): WebTorrentClient {
+  const client = Object.assign(new EventEmitter(), {
+    add(_source: unknown, _opts: unknown, cb?: (torrent: unknown) => void) {
+      const torrentFiles = files.map((spec) => Object.assign(new EventEmitter(), {
+        name: spec.name,
+        path: spec.path,
+        length: spec.data.length,
+        downloaded: spec.data.length,
+        done: true,
+        select() {},
+        createReadStream(range?: { start?: number; end?: number }) {
+          const start = range?.start ?? 0
+          const end = range?.end !== undefined ? range.end + 1 : spec.data.length
+          return Readable.from([spec.data.subarray(start, end)])
+        },
+      }))
+      const torrent = Object.assign(new EventEmitter(), {
+        infoHash,
+        name: "Album Test",
+        progress: 1,
+        numPeers: 3,
+        downloadSpeed: 1024,
+        destroyed: false,
+        files: torrentFiles,
+        destroy(done?: () => void) {
+          this.destroyed = true
+          done?.()
+        },
+      })
+      queueMicrotask(() => cb?.(torrent))
+      return torrent
+    },
+    destroy(cb?: () => void) { cb?.() },
+  })
+  return client as unknown as WebTorrentClient
+}
+
+test("hides discover credentials and disables discover routes when discover is not configured", async () => {
+  const fx = await makeFixture()
+  try {
+    await fx.library.savePreferences({
+      ...fx.library.preferences,
+      discover: { provider: "prowlarr", url: "http://prowlarr.local:9696", apiKey: "desktop-secret", categories: "3000", profiles: {}, noticeAccepted: true },
+    })
+    const status = await (await fetch(`${fx.baseUrl}/api/discover/status`)).json()
+    assert.deepEqual(status, { enabled: false, allowSettings: false, configured: false, saveFolder: "" })
+
+    const lib = await (await fetch(`${fx.baseUrl}/api/library`)).json() as Library
+    assert.equal(lib.discover.apiKey, "")
+    assert.equal(lib.discover.url, "")
+
+    const search = await fetch(`${fx.baseUrl}/api/discover/search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "miles" }),
+    })
+    assert.equal(search.status, 503)
+  } finally {
+    await fx.cleanup()
+  }
+})
+
+test("headless discover supports settings, search, byte-range torrent streaming, and saving to library", async () => {
+  const torrentBytes = Buffer.from("ID3-SYNTHETIC-TORRENT-AUDIO-BYTES-0123456789abcdef")
+  const magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Album+Test"
+  const fakeClient = makeFakeWebTorrentClient([
+    { name: "01 - Track.mp3", path: "Album Test/01 - Track.mp3", data: torrentBytes },
+    { name: "cover.jpg", path: "Album Test/cover.jpg", data: Buffer.from("img") },
+  ])
+  const fx = await makeFixture({
+    transcoder: (dataDir) => new TranscodeCache({ cacheDir: path.join(dataDir, "transcode-cache") }),
+    discover: (dataDir) => {
+      const torrents = new TorrentEngine({
+        cachePath: path.join(dataDir, "torrent-cache"),
+        createClient: async () => fakeClient,
+      })
+      return {
+        torrents,
+        allowSettings: true,
+        test: async (settings: DiscoverSettings) => ({ ok: true, hint: `Prowlarr @ ${settings.url}` }),
+        search: async (_settings, query) => ({
+          results: [{
+            title: `Artist - ${String(query)} [MP3]`,
+            artist: "Artist",
+            album: String(query),
+            year: "2026",
+            format: "MP3",
+            display: `Artist — ${String(query)}`,
+            size: torrentBytes.length,
+            seeders: 12,
+            indexer: "TestIndexer",
+            publishedAt: "2026-01-01",
+            source: magnet,
+          }],
+        }),
+      }
+    },
+  })
+  const savedEvents: TorrentSaved[] = []
+  let resolveSaved!: () => void
+  const savedDone = new Promise<void>((resolve) => { resolveSaved = resolve })
+  fx.discover!.torrents.onSaved = ({ name, paths, failed, cancelled }) => {
+    const summary = { name, saved: paths.length, failed, cancelled }
+    void fx.playmio.enqueue(async () => {
+      const result = paths.length ? await fx.library.addFiles(paths) : null
+      if (result) fx.playmio.broadcast("library:tracks", result.tracks)
+      const outcome: TorrentSaved = { ...summary, result }
+      savedEvents.push(outcome)
+      fx.playmio.broadcast("torrent:saved", outcome)
+      resolveSaved()
+    })
+  }
+
+  try {
+    const initialStatus = await (await fetch(`${fx.baseUrl}/api/discover/status`)).json()
+    assert.deepEqual(initialStatus, { enabled: true, allowSettings: true, configured: false, saveFolder: fx.saveDir })
+
+    const testRes = await fetch(`${fx.baseUrl}/api/discover/test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "prowlarr", url: "http://127.0.0.1:9696", apiKey: "k1", categories: "3000" }),
+    })
+    assert.equal(testRes.status, 200)
+    assert.deepEqual(await testRes.json(), { ok: true, hint: "Prowlarr @ http://127.0.0.1:9696/" })
+
+    const saveSettingsRes = await fetch(`${fx.baseUrl}/api/discover/settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "prowlarr", url: "http://127.0.0.1:9696", apiKey: "k1", categories: "3000", noticeAccepted: true }),
+    })
+    assert.equal(saveSettingsRes.status, 200)
+    const savedSettings = await saveSettingsRes.json() as { settings: DiscoverSettings; revision: number }
+    assert.equal(savedSettings.settings.provider, "prowlarr")
+    assert.equal(savedSettings.settings.apiKey, "k1")
+    assert.equal(savedSettings.settings.noticeAccepted, true)
+
+    const configuredStatus = await (await fetch(`${fx.baseUrl}/api/discover/status`)).json() as { configured: boolean }
+    assert.equal(configuredStatus.configured, true)
+
+    const searchRes = await fetch(`${fx.baseUrl}/api/discover/search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "Daft Punk" }),
+    })
+    assert.equal(searchRes.status, 200)
+    const { results } = await searchRes.json() as { results: { source: string }[] }
+    assert.equal(results.length, 1)
+    assert.equal(results[0].source, magnet)
+
+    const expandRes = await fetch(`${fx.baseUrl}/api/torrent/expand`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source: magnet }),
+    })
+    assert.equal(expandRes.status, 200)
+    const expanded = await expandRes.json() as { infoHash: string; files: { index: number; isAudio: boolean }[] }
+    assert.equal(expanded.files.filter((f) => f.isAudio).length, 1)
+
+    const prepRes = await fetch(`${fx.baseUrl}/api/torrent/prepare`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source: magnet, fileIndex: 0 }),
+    })
+    assert.equal(prepRes.status, 200)
+    const prepared = await prepRes.json() as { id: string; url: string }
+    assert.equal(prepared.url, `./media/track/${prepared.id}`)
+
+    // Byte-range streaming works for virtual torrent tracks, even when a mobile
+    // client appends ?quality=mobile and a transcoder is configured.
+    const rangeRes = await fetch(`${fx.baseUrl}/media/track/${prepared.id}?quality=mobile`, {
+      headers: { Range: "bytes=0-9" },
+    })
+    assert.equal(rangeRes.status, 206)
+    assert.equal(rangeRes.headers.get("content-type"), "audio/mpeg")
+    assert.equal(Buffer.from(await rangeRes.arrayBuffer()).toString("utf8"), torrentBytes.subarray(0, 10).toString("utf8"))
+
+    // Saving copies the torrent file into saveFolder and imports it into the library.
+    const saveRes = await fetch(`${fx.baseUrl}/api/torrent/save`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source: magnet, fileIndexes: [0] }),
+    })
+    assert.equal(saveRes.status, 200)
+    await savedDone
+    assert.equal(savedEvents.length, 1)
+    assert.equal(savedEvents[0].saved, 1)
+    assert.equal(fx.library.tracks.size, 2)
+
+    const releaseRes = await fetch(`${fx.baseUrl}/api/torrent/release`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: prepared.id }),
+    })
+    assert.equal(releaseRes.status, 200)
+
+    const stopRes = await fetch(`${fx.baseUrl}/api/torrent/stop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ includeSaves: true }),
+    })
+    assert.equal(stopRes.status, 200)
+    assert.equal(fx.discover!.torrents.torrents.size, 0)
+  } finally {
+    await fx.cleanup()
+  }
+})
+
+test("blocks discover endpoints without auth and blocks settings edits when allowSettings is false", async () => {
+  const fx = await makeFixture({
+    password: "secret",
+    discover: (dataDir) => ({
+      torrents: new TorrentEngine({ cachePath: path.join(dataDir, "torrent-cache") }),
+      allowSettings: false,
+    }),
+  })
+  try {
+    assert.equal((await fetch(`${fx.baseUrl}/api/discover/status`)).status, 401)
+    assert.equal((await fetch(`${fx.baseUrl}/api/discover/search`, { method: "POST", body: JSON.stringify({ query: "x" }) })).status, 401)
+
+    const login = await fetch(`${fx.baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "secret" }),
+    })
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!
+
+    const editRes = await fetch(`${fx.baseUrl}/api/discover/settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ provider: "prowlarr", url: "http://evil", apiKey: "x" }),
+    })
+    assert.equal(editRes.status, 403)
   } finally {
     await fx.cleanup()
   }

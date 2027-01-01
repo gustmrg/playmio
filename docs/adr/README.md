@@ -13,5 +13,6 @@ Each record explains one architectural decision: the context, what was decided, 
 | [7](0007-headless-server-and-pwa.md) | Headless Node.js server and PWA for mobile streaming | accepted |
 | [8](0008-desktop-remote-access-and-transcoding.md) | Desktop remote access, on-demand transcoding, and remote YouTube playback | accepted |
 | [9](0009-preference-patches.md) | Clients send preference patches instead of the whole document | accepted |
+| [10](0010-headless-discover.md) | Discover and torrent saving on the headless server | accepted |
 
 New records use the next number and the same sections: Context, Decision, Consequences, Alternatives considered.

@@ -13,9 +13,13 @@ import { TagEditor } from "@/components/TagEditor"
 import { QueueSheet } from "@/components/QueueSheet"
 import { YoutubeImportSheet } from "@/components/YoutubeImportSheet"
 import { PlaylistEditorSheet } from "@/components/PlaylistEditorSheet"
-import { detectRemoteServer, getRemoteQuality, loadRemoteLibrary, logoutRemote, saveRemotePreferences, setRemoteQuality, subscribeRemoteEvents, type AppMode, type AuthStatus } from "@/api"
-import { albumKey, applyTagEdit, audioAccept, audioExtensions, buildAlbums, emptyLibrary, errorMessage, filterTracks, folderName, normalize, type AudioQuality, type ImportResult, type Playlist, type TagEdit, type TorrentProgress, type TorrentSaved, type Track } from "@/library"
-import { pendingPatch, receiveLibrary, receiveMoves, receivePreferences, saveFailed, saveFinished, saveStarted } from "../shared/preferences"
+import {
+  detectRemoteServer, getRemoteDiscoverStatus, getRemoteQuality, loadRemoteLibrary, logoutRemote, releaseRemoteTorrent,
+  saveRemoteDiscoverSettings, saveRemotePreferences, saveRemoteTorrentTrack, setRemoteQuality, stopRemoteTorrents,
+  subscribeRemoteEvents, testRemoteDiscover, type AppMode, type AuthStatus, type RemoteDiscoverStatus,
+} from "@/api"
+import { albumKey, applyTagEdit, audioAccept, audioExtensions, buildAlbums, emptyLibrary, errorMessage, filterTracks, folderName, normalize, type AudioQuality, type DiscoverSettings, type ImportResult, type Playlist, type TagEdit, type TorrentProgress, type TorrentSaved, type Track } from "@/library"
+import { pendingPatch, receiveDiscover, receiveLibrary, receiveMoves, receivePreferences, saveFailed, saveFinished, saveStarted } from "../shared/preferences"
 
 type View = "library" | "albums" | "folders" | "playlists" | "liked" | "recent" | "discover"
 const navigationGroups = [
@@ -36,6 +40,7 @@ const navigation: readonly { id: View; label: string }[] = navigationGroups.flat
 export default function App() {
   const [appMode, setAppMode] = useState<AppMode>(window.desktop ? "desktop" : "browser")
   const [auth, setAuth] = useState<AuthStatus>({ required: false, authenticated: true })
+  const [remoteDiscover, setRemoteDiscover] = useState<RemoteDiscoverStatus>({ enabled: false, allowSettings: false, configured: false, saveFolder: "" })
   const [library, setLibrary] = useState(emptyLibrary)
   const libraryRef = useRef(library)
   libraryRef.current = library
@@ -74,8 +79,12 @@ export default function App() {
 
   const loadFromRemote = useCallback(async (isActive: () => boolean) => {
     try {
-      const value = await loadRemoteLibrary()
-      if (isActive()) { setLibrary((current) => receiveLibrary(current, value)); setLoaded(true) }
+      const [value, discoverStatus] = await Promise.all([loadRemoteLibrary(), getRemoteDiscoverStatus()])
+      if (isActive()) {
+        setRemoteDiscover(discoverStatus)
+        setLibrary((current) => receiveLibrary(current, value))
+        setLoaded(true)
+      }
     } catch {
       if (isActive()) notify("Não foi possível carregar a biblioteca do servidor.")
     }
@@ -162,6 +171,20 @@ export default function App() {
   // Playlists, favorites, and tag edits saved by a connected mobile client.
   useEffect(() => window.desktop?.onLibraryPreferences((update) => setLibrary((value) => receivePreferences(value, update))), [])
 
+  // Engine progress pushes (peers/percent) keyed by info hash for the UI.
+  const [torrentProgress, setTorrentProgress] = useState<Map<string, TorrentProgress>>(new Map())
+  const handleTorrentProgress = useCallback((snapshot: TorrentProgress[]) => {
+    setTorrentProgress(new Map(snapshot.map((item) => [item.infoHash, item])))
+  }, [])
+  const handleTorrentSaved = useCallback((outcome: TorrentSaved) => {
+    const tracks = outcome.result?.tracks
+    if (tracks) setLibrary((value) => ({ ...value, tracks }))
+    notify(outcome.error ? `Não foi possível adicionar “${outcome.name}” à biblioteca: ${outcome.error}`
+      : outcome.saved ? `${outcome.saved} música(s) de “${outcome.name}” salva(s) na biblioteca.${outcome.failed ? ` ${outcome.failed} não puderam ser salvas.` : ""}`
+        : outcome.cancelled ? `Download de “${outcome.name}” cancelado; nada foi salvo.`
+          : `Não foi possível salvar “${outcome.name}”. Verifique o espaço em disco e a pasta escolhida.`)
+  }, [notify])
+
   // Library changes pushed over SSE when connected to a Playmio server.
   useEffect(() => {
     if (appMode !== "remote" || !auth.authenticated) return
@@ -170,6 +193,8 @@ export default function App() {
       onTracks: (tracks) => setLibrary((value) => ({ ...value, tracks })),
       onMoved: followMoves,
       onPreferences: (update) => setLibrary((value) => receivePreferences(value, update)),
+      onTorrentProgress: handleTorrentProgress,
+      onTorrentSaved: handleTorrentSaved,
       onReconnect: () => {
         // The server may have restarted, which also restarts its revisions.
         setLibrary((value) => ({ ...value, revision: 0 }))
@@ -177,7 +202,7 @@ export default function App() {
       },
     })
     return () => { active = false; unsubscribe() }
-  }, [appMode, auth.authenticated, followMoves, loadFromRemote])
+  }, [appMode, auth.authenticated, followMoves, handleTorrentProgress, handleTorrentSaved, loadFromRemote])
 
   useEffect(() => () => { for (const track of browserTracks.current.values()) if (track.url) URL.revokeObjectURL(track.url) }, [])
 
@@ -232,34 +257,43 @@ export default function App() {
   const toggleLike = (id: string) => setLibrary((value) => ({ ...value, liked: value.liked.includes(id) ? value.liked.filter((item) => item !== id) : [...value.liked, id] }))
   const started = useCallback((id: string) => setLibrary((value) => value.recent[0] === id ? value : { ...value, recent: [id, ...value.recent.filter((item) => item !== id)].slice(0, 100) }), [])
 
-  // Engine progress pushes (peers/percent) keyed by info hash for the UI.
-  const [torrentProgress, setTorrentProgress] = useState<Map<string, TorrentProgress>>(new Map())
   useEffect(() => {
     const subscribe = window.desktop?.onTorrentProgress
     if (!subscribe) return
-    return subscribe((snapshot) => setTorrentProgress(new Map(snapshot.map((item) => [item.infoHash, item]))))
-  }, [])
+    return subscribe(handleTorrentProgress)
+  }, [handleTorrentProgress])
 
   // Finished saves arrive from the main process with the updated library.
   useEffect(() => {
     const subscribe = window.desktop?.onTorrentSaved
     if (!subscribe) return
-    return subscribe((outcome: TorrentSaved) => {
-      const tracks = outcome.result?.tracks
-      if (tracks) setLibrary((value) => ({ ...value, tracks }))
-      notify(outcome.error ? `Não foi possível adicionar “${outcome.name}” à biblioteca: ${outcome.error}`
-        : outcome.saved ? `${outcome.saved} música(s) de “${outcome.name}” salva(s) na biblioteca.${outcome.failed ? ` ${outcome.failed} não puderam ser salvas.` : ""}`
-          : outcome.cancelled ? `Download de “${outcome.name}” cancelado; nada foi salvo.`
-            : `Não foi possível salvar “${outcome.name}”. Verifique o espaço em disco e a pasta escolhida.`)
-    })
-  }, [notify])
+    return subscribe(handleTorrentSaved)
+  }, [handleTorrentSaved])
+
+  const canDiscover = appMode === "desktop" || (appMode === "remote" && remoteDiscover.enabled)
+  const canEditIndexer = appMode === "desktop" || (appMode === "remote" && remoteDiscover.allowSettings)
+
+  const saveDiscoverSettings = useCallback(async (next: DiscoverSettings) => {
+    if (window.desktop) {
+      setLibrary((value) => ({ ...value, discover: next }))
+      return
+    }
+    const { settings, revision } = await saveRemoteDiscoverSettings(next)
+    setLibrary((value) => receiveDiscover(value, settings, revision))
+    setRemoteDiscover((current) => ({ ...current, configured: Boolean(settings.url && settings.apiKey) }))
+  }, [])
+
+  const testDiscoverSettings = useCallback((settings: DiscoverSettings) => (
+    window.desktop ? window.desktop.testDiscover(settings) : testRemoteDiscover(settings)
+  ), [])
 
   const saveCurrentTorrentTrack = async () => {
     const track = trackMap.get(selection.id)
-    if (!window.desktop || track?.source !== "torrent") return
+    if (!canDiscover || track?.source !== "torrent") return
     try {
-      const started = await window.desktop.saveTorrentTrack(track.id)
-      notify(started.queued ? `Salvando “${track.title}” em ${library.saveFolder}. Ela entra na biblioteca quando o download terminar.` : `“${track.title}” já está sendo salva.`)
+      const started = await (window.desktop ? window.desktop.saveTorrentTrack(track.id) : saveRemoteTorrentTrack(track.id))
+      const folder = library.saveFolder || remoteDiscover.saveFolder
+      notify(started.queued ? `Salvando “${track.title}” em ${folder}. Ela entra na biblioteca quando o download terminar.` : `“${track.title}” já está sendo salva.`)
     } catch (error) {
       notify(errorMessage(error, "Não foi possível salvar esta música na biblioteca."))
     }
@@ -279,15 +313,20 @@ export default function App() {
   // moving to a non-torrent track stops and wipes every active torrent.
   const previousSelection = useRef("")
   useEffect(() => {
-    const desktop = window.desktop
     const previous = previousSelection.current
     previousSelection.current = selection.id
-    if (!desktop || previous === selection.id) return
+    if (!canDiscover || previous === selection.id) return
     const wasTorrent = discoverTracksRef.current.some((track) => track.id === previous)
     if (!wasTorrent) return
-    void desktop.releaseTorrent(previous)
-    if (!discoverTracksRef.current.some((track) => track.id === selection.id)) void desktop.stopTorrents()
-  }, [selection.id])
+    const leavingTorrents = !discoverTracksRef.current.some((track) => track.id === selection.id)
+    if (window.desktop) {
+      void window.desktop.releaseTorrent(previous)
+      if (leavingTorrents) void window.desktop.stopTorrents()
+    } else {
+      void releaseRemoteTorrent(previous).catch(() => {})
+      if (leavingTorrents) void stopRemoteTorrents().catch(() => {})
+    }
+  }, [selection.id, canDiscover])
 
   const next = (ended = false) => {
     if (!queue.length) return
@@ -433,10 +472,27 @@ export default function App() {
   const albumDuration = selectedAlbum ? Math.round(visibleTracks.reduce((total, track) => total + (track.duration ?? 0), 0) / 60) : 0
 
   const visibleNavigationGroups = useMemo(() => (
-    appMode === "remote"
+    appMode === "remote" && !canDiscover
       ? navigationGroups.map((group) => ({ ...group, items: group.items.filter((item) => item.id !== "discover") }))
       : navigationGroups
-  ), [appMode])
+  ), [appMode, canDiscover])
+
+  const mobileNavItems = useMemo(() => (
+    canDiscover
+      ? [
+          { id: "library", label: "Biblioteca", icon: LibraryIcon },
+          { id: "discover", label: "Descobrir", icon: Compass },
+          { id: "albums", label: "Álbuns", icon: Disc3 },
+          { id: "playlists", label: "Playlists", icon: ListMusic },
+          { id: "liked", label: "Favoritos", icon: Heart },
+        ] as const
+      : [
+          { id: "library", label: "Biblioteca", icon: LibraryIcon },
+          { id: "albums", label: "Álbuns", icon: Disc3 },
+          { id: "playlists", label: "Playlists", icon: ListMusic },
+          { id: "liked", label: "Favoritos", icon: Heart },
+        ] as const
+  ), [canDiscover])
 
   if (appMode === "remote" && auth.required && !auth.authenticated) {
     return (
@@ -453,6 +509,9 @@ export default function App() {
     flushPreferences()
     await logoutRemote().catch(() => {})
     setLibrary(emptyLibrary)
+    setRemoteDiscover({ enabled: false, allowSettings: false, configured: false, saveFolder: "" })
+    setDiscoverTracks([])
+    setTorrentProgress(new Map())
     setLoaded(false)
     setSelection({ id: "", request: 0 })
     setQueue([])
@@ -467,19 +526,19 @@ export default function App() {
       <nav aria-label="Navegação principal">{visibleNavigationGroups.map((group) => <div key={group.label} className="nav-group" role="group" aria-labelledby={`nav-${group.label}`}><div id={`nav-${group.label}`} className="sidebar-label">{group.label}</div>{group.items.map(({ id, label, icon: Icon }) => <Button key={id} variant="ghost" className={`nav-item ${view === id ? "active" : ""}`} aria-current={view === id ? "page" : undefined} onClick={() => navigate(id)}><Icon size={18} />{label}{id === "library" ? <span className="nav-count">{library.tracks.length}</span> : null}</Button>)}</div>)}</nav>
       <div className="sidebar-label playlist-label"><span>SUAS PLAYLISTS</span><Button variant="ghost" size="icon-xs" aria-label="Criar playlist" disabled={!loaded} onClick={() => openEditor()}><Plus size={15} /></Button></div>
       <div className="sidebar-playlists">{playlists.length ? playlists.map((playlist) => <button key={playlist.id} className={`sidebar-playlist ${playlistId === playlist.id ? "selected" : ""}`} onClick={() => { navigate("playlists"); setPlaylistId(playlist.id) }}><ListMusic size={16} /><span>{playlist.name}</span></button>) : <p className="sidebar-hint">Suas seleções, do seu jeito.</p>}</div>
-      {appMode !== "remote" ? <div className="sidebar-bottom"><Button variant="ghost" className="nav-item" onClick={() => openSettings("storage")}><Settings2 size={18} />Configurações</Button></div> : auth.required ? <div className="sidebar-bottom"><Button variant="ghost" className="nav-item" onClick={() => void handleLogout()}><LogOut size={18} />Sair</Button></div> : null}
+      {appMode !== "remote" ? <div className="sidebar-bottom"><Button variant="ghost" className="nav-item" onClick={() => openSettings("storage")}><Settings2 size={18} />Configurações</Button></div> : (canEditIndexer || auth.required) ? <div className="sidebar-bottom">{canEditIndexer ? <Button variant="ghost" className="nav-item" onClick={() => openSettings("indexer")}><Settings2 size={18} />Configurações</Button> : null}{auth.required ? <Button variant="ghost" className="nav-item" onClick={() => void handleLogout()}><LogOut size={18} />Sair</Button> : null}</div> : null}
     </aside>
     <main className="main">
       <header className="topbar window-drag" onDoubleClick={() => window.desktop?.toggleMaximize()}>
         <label className="search-box"><Search size={17} /><Input aria-label="Buscar músicas" placeholder="Buscar por música, arquivo ou pasta" value={search} onChange={(event) => setSearch(event.target.value)} />{search ? <Button variant="ghost" size="icon-xs" aria-label="Limpar busca" onClick={() => setSearch("")}><X size={14} /></Button> : null}</label>
-        {appMode !== "remote" ? <div className="topbar-actions">{window.desktop ? <Button variant="outline" disabled={busy || !loaded} onClick={() => setYoutubeOpen(true)}><Youtube size={16} />YouTube</Button> : null}<Button variant="outline" disabled={busy || !loaded} onClick={() => void importLocal("files")}><FileAudio size={16} />Abrir arquivos</Button><Button disabled={busy || !loaded} onClick={() => void importLocal("folder")}><FolderPlus size={16} />Adicionar pasta</Button></div> : auth.required ? <div className="mobile-only-actions"><Button variant="ghost" size="icon-sm" aria-label="Sair" onClick={() => void handleLogout()}><LogOut size={16} /></Button></div> : null}
+        {appMode !== "remote" ? <div className="topbar-actions">{window.desktop ? <Button variant="outline" disabled={busy || !loaded} onClick={() => setYoutubeOpen(true)}><Youtube size={16} />YouTube</Button> : null}<Button variant="outline" disabled={busy || !loaded} onClick={() => void importLocal("files")}><FileAudio size={16} />Abrir arquivos</Button><Button disabled={busy || !loaded} onClick={() => void importLocal("folder")}><FolderPlus size={16} />Adicionar pasta</Button></div> : (canEditIndexer || auth.required) ? <div className="mobile-only-actions">{canEditIndexer ? <Button variant="ghost" size="icon-sm" aria-label="Configurações" onClick={() => openSettings("indexer")}><Settings2 size={16} /></Button> : null}{auth.required ? <Button variant="ghost" size="icon-sm" aria-label="Sair" onClick={() => void handleLogout()}><LogOut size={16} /></Button> : null}</div> : null}
         {window.desktop ? <div className="window-controls"><Button variant="ghost" size="icon-xs" aria-label="Minimizar" onClick={() => window.desktop?.minimize()}><Minus /></Button><Button variant="ghost" size="icon-xs" aria-label="Maximizar" onClick={() => window.desktop?.toggleMaximize()}><Maximize2 /></Button><Button variant="ghost" size="icon-xs" aria-label="Fechar janela" onClick={() => window.desktop?.close()}><X /></Button></div> : null}
       </header>
       <section className="content" aria-busy={busy || !loaded}>
         {appMode === "browser" ? <p className="browser-notice">No navegador, os arquivos ficam disponíveis apenas nesta sessão. No desktop, sua biblioteca e playlists ficam salvas.</p> : null}
         {notice ? <div className="notice" role="status"><span>{notice}</span><Button variant="ghost" size="icon-xs" aria-label="Fechar aviso" onClick={() => setNotice("")}><X /></Button></div> : null}
         {/* Keep discovery mounted so navigation preserves searches and metadata. */}
-        <div hidden={view !== "discover"}><Discover settings={discover} progress={torrentProgress} saveFolder={library.saveFolder} onOpenIndexerSettings={() => openSettings("indexer")} onSaveSettings={(next) => setLibrary((value) => ({ ...value, discover: next }))} onPlay={(tracks, index) => { registerDiscoverTracks(tracks); play(tracks[index].id, tracks.map((track) => track.id)) }} onStopped={(infoHash) => {
+        <div hidden={view !== "discover"}><Discover available={canDiscover} canConfigure={canEditIndexer} settings={discover} progress={torrentProgress} saveFolder={library.saveFolder || remoteDiscover.saveFolder} onOpenIndexerSettings={() => openSettings("indexer")} onSaveSettings={saveDiscoverSettings} onPlay={(tracks, index) => { registerDiscoverTracks(tracks); play(tracks[index].id, tracks.map((track) => track.id)) }} onStopped={(infoHash) => {
           const stopped = new Set(discoverTracks.filter((track) => !infoHash || track.infoHash === infoHash).map((track) => track.id))
           setDiscoverTracks((tracks) => tracks.filter((track) => !stopped.has(track.id)))
           setQueue((ids) => ids.filter((id) => !stopped.has(id)))
@@ -510,15 +569,10 @@ export default function App() {
         </> : null}
       </section>
     </main>
-    {settingsOpen ? <SettingsDialog section={settingsSection} onSectionChange={setSettingsSection} discover={discover} onSaveDiscover={(discover) => setLibrary((value) => ({ ...value, discover }))} open={settingsOpen} onOpenChange={setSettingsOpen} saveFolder={library.saveFolder} loaded={loaded} onChooseSaveFolder={chooseSaveFolder} /> : null}
+    {settingsOpen ? <SettingsDialog appMode={appMode} section={settingsSection} onSectionChange={setSettingsSection} discover={discover} canEditIndexer={canEditIndexer} onSaveDiscover={saveDiscoverSettings} onTestDiscover={testDiscoverSettings} open={settingsOpen} onOpenChange={setSettingsOpen} saveFolder={library.saveFolder || remoteDiscover.saveFolder} loaded={loaded} onChooseSaveFolder={chooseSaveFolder} /> : null}
     <Player ref={playerControls} onPlayingChange={setPlaying} track={trackMap.get(selection.id)} request={selection.request} liked={likedIds.has(selection.id)} volume={volume} mode={mode} remoteQuality={appMode === "remote" ? remoteQuality : undefined} onRemoteQuality={appMode === "remote" ? changeRemoteQuality : undefined} torrentStatus={(() => { const track = trackMap.get(selection.id); return track?.source === "torrent" && track.infoHash ? torrentProgress.get(track.infoHash) : undefined })()} onVolume={(value) => setLibrary((previous) => ({ ...previous, volume: value }))} onMode={setMode} onLike={() => toggleLike(selection.id)} onNext={next} onPrevious={() => { if (queue.length) play(queue[(queue.indexOf(selection.id) - 1 + queue.length) % queue.length]) }} onQueue={() => setQueueOpen(true)} onStarted={started} onError={notify} onSave={() => void saveCurrentTorrentTrack()} />
     <nav className="mobile-nav" aria-label="Navegação móvel">
-      {([
-        { id: "library", label: "Biblioteca", icon: LibraryIcon },
-        { id: "albums", label: "Álbuns", icon: Disc3 },
-        { id: "playlists", label: "Playlists", icon: ListMusic },
-        { id: "liked", label: "Favoritos", icon: Heart },
-      ] as const).map(({ id, label, icon: Icon }) => (
+      {mobileNavItems.map(({ id, label, icon: Icon }) => (
         <button key={id} type="button" className={`mobile-nav-item ${view === id ? "active" : ""}`} aria-current={view === id ? "page" : undefined} onClick={() => navigate(id)}>
           <Icon size={20} />
           <span>{label}</span>

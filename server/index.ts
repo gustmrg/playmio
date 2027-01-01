@@ -1,7 +1,9 @@
 import path from "node:path"
+import { cleanDiscoverSettings, isDiscoverConfigured, isIndexerUrl } from "../electron/discover.ts"
 import { LocalLibrary } from "../electron/library.ts"
 import { FolderWatchers } from "../electron/folders.ts"
 import { LiveStreams } from "../electron/live.ts"
+import { TorrentEngine } from "../electron/torrent.ts"
 import { DEFAULT_MAX_CACHE_BYTES, TranscodeCache } from "../electron/transcode.ts"
 import { COMPATIBLE_STREAM_FORMAT, createYouTubeResolver, resolveStream } from "../electron/youtube.ts"
 import { loadOrCreateSessionSecret } from "./auth.ts"
@@ -27,6 +29,8 @@ async function main() {
 
   const dataDir = path.resolve(process.env.PLAYMIO_DATA_DIR || "./data")
   const coversDir = path.join(dataDir, "covers")
+  const saveDir = path.resolve(process.env.PLAYMIO_SAVE_DIR || path.join(dataDir, "downloads"))
+  const torrentCacheDir = path.resolve(process.env.PLAYMIO_TORRENT_CACHE_DIR || path.join(dataDir, "torrent-cache"))
   const staticDir = path.resolve(process.env.PLAYMIO_STATIC_DIR || path.join(import.meta.dirname, "../dist"))
   const musicDirs = parseMusicDirs(process.env.PLAYMIO_MUSIC_DIRS)
   const password = process.env.PLAYMIO_PASSWORD?.trim() || ""
@@ -38,10 +42,33 @@ async function main() {
   const transcodeCacheDir = path.resolve(process.env.PLAYMIO_TRANSCODE_CACHE_DIR || path.join(dataDir, "transcode-cache"))
   const transcoder = transcodeMaxBytes > 0 ? new TranscodeCache({ cacheDir: transcodeCacheDir, maxBytes: transcodeMaxBytes }) : undefined
 
-  const library = new LocalLibrary(path.join(dataDir, "library.json"), { coversDir })
+  const library = new LocalLibrary(path.join(dataDir, "library.json"), { coversDir, defaultSaveFolder: saveDir })
   await library.load()
 
+  // Optional environment-based Discover bootstrap when library.json has no
+  // indexer configured yet; users can also configure/edit it from the web UI.
+  const envDiscoverUrl = process.env.PLAYMIO_DISCOVER_URL?.trim() || ""
+  const envDiscoverKey = process.env.PLAYMIO_DISCOVER_API_KEY?.trim() || ""
+  if (envDiscoverUrl && envDiscoverKey && !isDiscoverConfigured(library.preferences.discover)) {
+    const provider = process.env.PLAYMIO_DISCOVER_PROVIDER?.trim().toLowerCase() === "torznab" ? "torznab" : "prowlarr"
+    const seeded = cleanDiscoverSettings({
+      provider,
+      url: envDiscoverUrl,
+      apiKey: envDiscoverKey,
+      categories: process.env.PLAYMIO_DISCOVER_CATEGORIES?.trim() || "3000",
+      noticeAccepted: library.preferences.discover.noticeAccepted,
+    })
+    if (isDiscoverConfigured(seeded)) await library.patchPreferences({ discover: seeded })
+  }
+
   const lives = new LiveStreams()
+  const torrents = new TorrentEngine({
+    cachePath: torrentCacheDir,
+    allowUrl: (url) => isIndexerUrl(library.preferences.discover, url),
+  })
+  // Stream-only posture (ADR 2): nothing from a previous session is ever seeded again.
+  await torrents.resetCache().catch(() => {})
+
   let playmioRef: ReturnType<typeof createPlaymioServer> | undefined
   const resolveYouTube = createYouTubeResolver({
     getTrack: (id) => library.tracks.get(id),
@@ -62,8 +89,21 @@ async function main() {
     sessionSecret,
     transcoder,
     youtube: { resolve: resolveYouTube, lives },
+    discover: { torrents, allowSettings: true },
   })
   playmioRef = playmio
+
+  torrents.onProgress = (snapshot) => playmio.broadcast("torrent:progress", snapshot)
+  torrents.onSaved = ({ name, paths, failed, cancelled }) => {
+    const summary = { name, saved: paths.length, failed, cancelled }
+    void playmio.enqueue(async () => {
+      const result = paths.length ? await library.addFiles(paths) : null
+      if (result) playmio.broadcast("library:tracks", result.tracks)
+      playmio.broadcast("torrent:saved", { ...summary, result })
+    }).catch((error: unknown) => {
+      playmio.broadcast("torrent:saved", { ...summary, result: null, error: error instanceof Error ? error.message : String(error) })
+    })
+  }
 
   // Index configured music directories on startup and keep them watched.
   for (const dir of musicDirs) {
@@ -89,8 +129,10 @@ async function main() {
 
   console.log(`Playmio server listening on http://${host}:${port}`)
   console.log(`Data directory: ${dataDir}`)
+  console.log(`Save directory: ${saveDir}`)
   console.log(`Watched folders: ${library.snapshot().watchedFolders.join(", ") || "(none)"}`)
   console.log(`Authentication: ${password ? "enabled" : "disabled"}`)
+  console.log(`Discover: ${isDiscoverConfigured(library.preferences.discover) ? library.preferences.discover.provider : "not configured"}`)
 
   let closing = false
   const shutdown = () => {
@@ -99,7 +141,15 @@ async function main() {
     lives.stopAll()
     transcoder?.stopAll()
     watchers.close()
-    void playmio.close().finally(() => process.exit(0))
+    void playmio.close()
+      .catch(() => {})
+      .then(() => torrents.destroy())
+      .catch(() => {})
+      .then(() => playmio.enqueue(() => {}))
+      .catch(() => {})
+      .then(() => library.writes)
+      .catch(() => {})
+      .finally(() => process.exit(0))
   }
   process.on("SIGINT", shutdown)
   process.on("SIGTERM", shutdown)

@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import type { Library, Preferences, PreferencesUpdate } from "./types.ts"
 import {
-  applyPreferencesPatch, diffPreferences, pendingPatch, receiveLibrary, receiveMoves, receivePreferences, remapTrackIds,
+  applyPreferencesPatch, diffPreferences, pendingPatch, receiveDiscover, receiveLibrary, receiveMoves, receivePreferences, remapTrackIds,
   saveFailed, saveFinished, saveStarted, type ClientLibrary,
 } from "./preferences.ts"
 
@@ -133,4 +133,26 @@ test("moved files leave nothing to save and keep pending edits on the new ids", 
   const saving = receiveMoves(saveStarted(edited, pendingPatch(edited)!), moved)
   assert.equal(pendingPatch(saving), null)
   assert.equal(pendingPatch(saveFinished(saving, 9)), null)
+})
+
+test("receiveDiscover updates stored discover settings without leaving a pending patch", () => {
+  const nextDiscover = {
+    provider: "prowlarr" as const,
+    url: "http://prowlarr.local:9696/",
+    apiKey: "abc123",
+    categories: "3000",
+    profiles: { prowlarr: { url: "http://prowlarr.local:9696/", apiKey: "abc123", categories: "3000" } },
+    noticeAccepted: true,
+  }
+  const after = receiveDiscover(client(), nextDiscover, 4)
+  assert.deepEqual(after.discover, nextDiscover)
+  assert.equal(after.revision, 4)
+  assert.equal(pendingPatch(after), null)
+
+  // Preserves an unrelated in-flight preferences save.
+  const inflight = saveStarted({ ...client(), liked: ["a", "b", "x"] }, { liked: { add: ["x"], remove: [] } })
+  const updated = receiveDiscover(inflight, nextDiscover, 5)
+  assert.deepEqual(updated.discover, nextDiscover)
+  assert.equal(pendingPatch(updated), null)
+  assert.equal(pendingPatch(saveFinished(updated, 6)), null)
 })
