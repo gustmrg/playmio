@@ -142,6 +142,16 @@ export const saveRemoteTorrent = (source: string, fileIndexes: number[]) =>
 export const saveRemoteTorrentTrack = (id: string) =>
   postJson<SaveStarted>("./api/torrent/save-track", { id }, "Não foi possível salvar esta música na biblioteca.")
 
+export function prefetchRemoteTracks(ids: string[], quality: AudioQuality): void {
+  if (!ids.length || quality === "original") return
+  void fetch("./api/media/prefetch", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids, quality }),
+  }).catch(() => { /* best-effort background prefetch */ })
+}
+
 export async function saveRemotePreferences(patch: PreferencesPatch): Promise<number> {
   const res = await fetch("./api/preferences", {
     method: "PATCH",

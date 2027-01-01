@@ -48,13 +48,15 @@ export function shouldBypassTranscode(
 
 // Produces a faststart MP4/AAC (.m4a) file whose moov atom sits at byte 0 so
 // iOS Safari can probe Range: bytes=0-1, start playback immediately, and seek.
+// `-aac_coder fast` significantly reduces single-core ARM transcode latency
+// (e.g. Raspberry Pi) while keeping standard AAC-LC / iOS compatibility.
 export function transcodeArgs(input: string, output: string, bitrateKbps: number, isUrl = false): string[] {
   return [
     "-hide_banner", "-loglevel", "error", "-nostdin",
     ...(isUrl ? ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "5"] : []),
     "-i", input,
     "-vn", "-map", "0:a:0",
-    "-c:a", "aac", "-b:a", `${bitrateKbps}k`,
+    "-c:a", "aac", "-aac_coder", "fast", "-b:a", `${bitrateKbps}k`,
     "-ac", "2",
     "-movflags", "+faststart",
     "-f", "mp4",
@@ -86,6 +88,8 @@ export type TranscodeResult = {
   bypassed: boolean
 }
 
+const MAX_WARM_QUEUE = 64
+
 export class TranscodeCache {
   readonly cacheDir: string
   maxBytes: number
@@ -94,6 +98,12 @@ export class TranscodeCache {
   private readonly now: () => number
   private readonly inFlight = new Map<string, Promise<string>>()
   private readonly activeChildren = new Set<ChildProcess>()
+  // Low-priority background pre-warming runs one file at a time so foreground
+  // playback requests keep remaining CPU cores free.
+  private readonly warmQueue: { key: string; input: TranscodeFileInput }[] = []
+  private readonly warmKeys = new Set<string>()
+  private warmRunning = false
+  private stopped = false
 
   constructor(options: TranscodeCacheOptions) {
     this.cacheDir = path.resolve(options.cacheDir)
@@ -109,10 +119,12 @@ export class TranscodeCache {
   }
 
   async resolveFile(input: TranscodeFileInput): Promise<TranscodeResult> {
+    this.stopped = false
     const originalType = contentTypes[path.extname(input.filePath).toLowerCase()] || "application/octet-stream"
     if (input.quality === "original") {
       return { filePath: input.filePath, contentType: originalType, transcoded: false, bypassed: false }
     }
+    this.removeWarm(`${input.id}:${input.quality}`)
     const stat = await fs.stat(input.filePath)
     const size = input.size ?? stat.size
     const modifiedAt = input.modifiedAt ?? Math.trunc(stat.mtimeMs)
@@ -124,6 +136,53 @@ export class TranscodeCache {
       .digest("hex")
     const cached = await this.getOrTranscode(key, input.filePath, QUALITY_BITRATES[input.quality], false)
     return { filePath: cached, contentType: TRANSCODED_CONTENT_TYPE, transcoded: true, bypassed: false }
+  }
+
+  // Schedules a non-blocking background transcode into the LRU cache. Set
+  // `front: true` for imminent queue/album prefetches so they jump ahead of
+  // bulk background warming.
+  warmFile(input: TranscodeFileInput, options: { front?: boolean } = {}): boolean {
+    if (this.stopped || this.maxBytes <= 0 || input.quality === "original") return false
+    if (input.size && shouldBypassTranscode(input.filePath, input.size, input.duration, input.quality)) return false
+    const key = `${input.id}:${input.quality}`
+    if (this.warmKeys.has(key)) {
+      if (options.front) {
+        this.removeWarm(key)
+        this.warmQueue.unshift({ key, input })
+        this.warmKeys.add(key)
+      }
+      return false
+    }
+    if (this.warmQueue.length >= MAX_WARM_QUEUE) {
+      if (!options.front) return false
+      const dropped = this.warmQueue.pop()
+      if (dropped) this.warmKeys.delete(dropped.key)
+    }
+    this.warmKeys.add(key)
+    if (options.front) this.warmQueue.unshift({ key, input })
+    else this.warmQueue.push({ key, input })
+    this.drainWarmQueue()
+    return true
+  }
+
+  private removeWarm(key: string) {
+    if (!this.warmKeys.delete(key)) return
+    const index = this.warmQueue.findIndex((item) => item.key === key)
+    if (index >= 0) this.warmQueue.splice(index, 1)
+  }
+
+  private drainWarmQueue() {
+    if (this.warmRunning || this.stopped) return
+    const next = this.warmQueue.shift()
+    if (!next) return
+    this.warmKeys.delete(next.key)
+    this.warmRunning = true
+    void this.resolveFile(next.input)
+      .catch(() => { /* background warm failures are non-fatal */ })
+      .finally(() => {
+        this.warmRunning = false
+        if (!this.stopped) this.drainWarmQueue()
+      })
   }
 
   async resolveUrl(input: { key: string; url: string; quality: TranscodeQuality; bitrateKbps?: number }): Promise<TranscodeResult> {
@@ -258,6 +317,9 @@ export class TranscodeCache {
   }
 
   stopAll(): void {
+    this.stopped = true
+    this.warmQueue.length = 0
+    this.warmKeys.clear()
     for (const child of this.activeChildren) {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
     }
