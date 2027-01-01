@@ -579,9 +579,10 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
       }
       // Indexer settings are only edited in the desktop window.
       const { discover: _discover, ...patch } = body
+      const broadcastsShared = Boolean(patch.liked || patch.recent || patch.playlists || patch.tagEdits)
       const revision = await enqueue(async () => {
         const update = await library.patchPreferences(patch)
-        preferencesSaved()
+        if (broadcastsShared) preferencesSaved()
         return update.revision
       })
       sendJson(res, 200, { revision })
@@ -654,10 +655,15 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
 
   const server = http.createServer((req, res) => {
     void handleRequest(req, res).catch((error: unknown) => {
-      if (res.headersSent) { res.end(); return }
       const status = typeof error === "object" && error && "status" in error && typeof (error as { status: unknown }).status === "number"
         ? (error as { status: number }).status
         : 500
+      if (status >= 500) {
+        // Strip query parameters so Subsonic auth tokens/passwords never reach logs.
+        const pathname = (req.url || "/").split("?")[0]
+        console.error(`[${new Date().toISOString()}] ${req.method ?? "GET"} ${pathname} -> ${status}:`, error instanceof Error ? error.stack || error.message : String(error))
+      }
+      if (res.headersSent) { res.end(); return }
       sendJson(res, status, { error: status === 500 ? "Erro interno do servidor." : (error as Error).message })
     })
   })

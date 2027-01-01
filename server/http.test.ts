@@ -498,7 +498,12 @@ test("pushes PWA and Subsonic preference changes over SSE, once and without devi
     assert.deepEqual(first.update, { liked: [id], recent: [], playlists: [], tagEdits: {}, revision: saved.revision })
     assert.ok(!first.raw.includes("secret-key"))
 
-    // The next event is the Subsonic change, so the first one was not repeated.
+    // Device-local-only changes persist without broadcasting a redundant SSE event.
+    const viewSaved = await patchPreferences(fx.baseUrl, { viewMode: "grid" })
+    assert.equal(viewSaved.status, 200)
+    assert.equal(fx.library.preferences.viewMode, "grid")
+
+    // The next event is the Subsonic change, so neither the first save nor the viewMode toggle emitted an extra SSE event.
     await fetch(`${fx.baseUrl}/rest/createPlaylist.view?u=x&p=x&f=json&name=Academia&songId=${id}`)
     const second = await events.next()
     assert.deepEqual(second.update.playlists.map(({ name, trackIds }) => ({ name, trackIds })), [{ name: "Academia", trackIds: [id] }])
