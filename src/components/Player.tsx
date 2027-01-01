@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react"
 import { Dialog } from "@base-ui/react/dialog"
-import { ChevronDown, Download, Heart, ListMusic, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react"
+import { ChevronDown, Download, Heart, ListMusic, Pause, Play, Plus, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Trash2, Volume2, VolumeX, X } from "lucide-react"
 import { coverUrl, errorMessage, formatTime, trackArtist, type AudioQuality, type Track } from "@/library"
 import { trackMediaUrl } from "@/api"
 import { Button } from "@/components/ui/button"
@@ -22,16 +22,25 @@ const REMOTE_RETRIES = 3
 
 export type PlayerControls = { toggle: () => void }
 
+export type PlayerQueue = {
+  tracks: Track[]
+  onPlay: (id: string) => void
+  onRemove: (id: string) => void
+  onClear: () => void
+  onSaveAsPlaylist: () => void
+}
+
 type Props = {
   ref?: Ref<PlayerControls>; onPlayingChange: (playing: boolean) => void
   track: Track | undefined; request: number; liked: boolean; volume: number; mode: PlayMode; torrentStatus?: { progress: number; peers: number }
   remoteQuality?: AudioQuality; onRemoteQuality?: (quality: AudioQuality) => void
+  queue?: PlayerQueue
   onVolume: (value: number) => void; onMode: (mode: PlayMode) => void; onLike: () => void
   onNext: (ended?: boolean) => void; onPrevious: () => void; onQueue: () => void
   onStarted: (id: string) => void; onError: (message: string) => void; onSave?: () => void
 }
 
-export function Player({ ref, onPlayingChange, track, request, liked, volume, mode, torrentStatus, remoteQuality, onRemoteQuality, onVolume, onMode, onLike, onNext, onPrevious, onQueue, onStarted, onError, onSave }: Props) {
+export function Player({ ref, onPlayingChange, track, request, liked, volume, mode, torrentStatus, remoteQuality, onRemoteQuality, queue, onVolume, onMode, onLike, onNext, onPrevious, onQueue, onStarted, onError, onSave }: Props) {
   const audio = useRef<HTMLAudioElement>(null)
   const [playing, setPlaying] = useState(false)
   const [progress, setProgress] = useState(0)
@@ -44,6 +53,8 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
   const [live, setLive] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false)
+  const [showQueue, setShowQueue] = useState(false)
+  const activeQueueRow = useRef<HTMLDivElement>(null)
   const retries = useRef(0)
   // The ?session= of the open live request, and whether the user paused it.
   const liveSession = useRef<string | null>(null)
@@ -81,6 +92,17 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
   const subtitle = isTorrent
     ? buffering ? "Buscando na rede…" : `Torrent · ${Math.round((torrentStatus?.progress ?? 0) * 100)}% · ${torrentStatus?.peers ?? 0} par(es)`
     : [track && trackArtist(track), track?.album].filter(Boolean).join(" · ") || track?.format
+
+  const toggleQueueView = () => {
+    if (queue) setShowQueue((open) => !open)
+    else { setNowPlayingOpen(false); onQueue() }
+  }
+  useEffect(() => {
+    if (!track) setShowQueue(false)
+  }, [track])
+  useEffect(() => {
+    if (nowPlayingOpen && showQueue) activeQueueRow.current?.scrollIntoView({ block: "nearest" })
+  }, [nowPlayingOpen, showQueue])
 
   // Every (re)open is a new request, so playback starts at the live edge and
   // the main process replaces the previous ffmpeg.
@@ -424,40 +446,85 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     </div>
     <div className="player-right">{onRemoteQuality && remoteQuality ? <Button variant="outline" size="xs" className="quality-button" aria-label={`Qualidade do áudio: ${currentQuality.label}`} title={`Qualidade do áudio: ${currentQuality.label}`} onClick={() => selectQuality(qualities[(qualities.findIndex((item) => item.value === remoteQuality) + 1) % qualities.length]!.value)}>{currentQuality.short}</Button> : null}<Button variant="ghost" size="icon-xs" aria-label={volume === 0 ? "Ativar som" : "Silenciar"} aria-pressed={volume === 0} title={volume === 0 ? "Ativar som (M)" : "Silenciar (M)"} onClick={toggleMute}>{volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}</Button><Slider step={0.01} value={volume} aria-label="Volume" onChange={(event) => onVolume(Number(event.target.value))} /><Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={onQueue}><ListMusic /></Button></div>
   </footer>
-  <Dialog.Root open={nowPlayingOpen && !!track} onOpenChange={setNowPlayingOpen}>
+  <Dialog.Root open={nowPlayingOpen && !!track} onOpenChange={(open) => { setNowPlayingOpen(open); if (!open) setShowQueue(false) }}>
     <Dialog.Portal>
     <Dialog.Backdrop className="now-playing-backdrop" />
-    {track ? <Dialog.Popup className="now-playing-overlay">
+    {track ? <Dialog.Popup className={`now-playing-overlay${showQueue ? " is-queue" : ""}`}>
       <div className="now-playing-header">
         <Dialog.Close render={<Button variant="ghost" size="icon" aria-label="Fechar player" />}><ChevronDown size={24} /></Dialog.Close>
-        <span>TOCANDO AGORA</span>
-        <Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={() => { setNowPlayingOpen(false); onQueue() }}><ListMusic size={22} /></Button>
+        <span>{showQueue ? "FILA DE REPRODUÇÃO" : "TOCANDO AGORA"}</span>
+        <span className="now-playing-header-spacer" aria-hidden="true" />
       </div>
-      <div className="now-playing-cover"><Cover cover={track.cover} size="large" /></div>
-      <div className="now-playing-meta">
-        <div className="truncate">
-          <Dialog.Title>{track.title}</Dialog.Title>
-          <p>{status}</p>
-        </div>
-        <div className="now-playing-meta-actions">
-          {isTorrent && onSave ? <Button variant="ghost" size="icon" aria-label="Salvar na biblioteca" title="Salvar na biblioteca" onClick={onSave}><Download size={22} /></Button> : null}
-          <Button variant="ghost" size="icon" aria-label={liked ? "Remover dos favoritos" : "Favoritar música"} aria-pressed={liked} className={liked ? "accent" : ""} onClick={onLike}><Heart size={24} fill={liked ? "currentColor" : "none"} /></Button>
-        </div>
-      </div>
-      {!live ? (
-        <div className="now-playing-seek">
-          <Slider max={duration || 1} step={0.1} value={Math.min(progress, duration || 1)} disabled={!duration || resolving} aria-label="Posição da música" onChange={(event) => seekTo(Number(event.target.value))} />
-          <div className="now-playing-times"><span>{formatTime(progress)}</span><span>{formatTime(duration)}</span></div>
-        </div>
-      ) : null}
+      {showQueue && queue ? (
+        <>
+          <div className="now-playing-mini-track">
+            <button type="button" className="now-playing-mini-trigger" aria-label="Voltar para a capa" onClick={() => setShowQueue(false)}>
+              <Cover cover={track.cover} />
+              <div className="truncate">
+                <Dialog.Title>{track.title}</Dialog.Title>
+                <p>{status}</p>
+              </div>
+            </button>
+            <div className="now-playing-meta-actions">
+              {isTorrent && onSave ? <Button variant="ghost" size="icon" aria-label="Salvar na biblioteca" title="Salvar na biblioteca" onClick={onSave}><Download size={20} /></Button> : null}
+              <Button variant="ghost" size="icon" aria-label={liked ? "Remover dos favoritos" : "Favoritar música"} aria-pressed={liked} className={liked ? "accent" : ""} onClick={onLike}><Heart size={20} fill={liked ? "currentColor" : "none"} /></Button>
+            </div>
+          </div>
+          <div className="now-playing-queue-bar">
+            <span className="muted">{queue.tracks.length} música(s)</span>
+            <div className="now-playing-queue-actions">
+              <Button variant="outline" size="xs" disabled={!queue.tracks.length} onClick={() => { setNowPlayingOpen(false); setShowQueue(false); queue.onSaveAsPlaylist() }}><Plus size={14} />Salvar playlist</Button>
+              <Button variant="ghost" size="xs" disabled={!queue.tracks.length} onClick={queue.onClear}><Trash2 size={14} />Limpar</Button>
+            </div>
+          </div>
+          <div className="now-playing-queue-list">
+            {queue.tracks.map((item) => {
+              const current = item.id === track.id
+              return <div key={item.id} ref={current ? activeQueueRow : undefined} className={`now-playing-queue-row${current ? " active" : ""}`}>
+                <button type="button" aria-current={current ? "true" : undefined} onClick={() => queue.onPlay(item.id)}>
+                  <Cover cover={item.cover} />
+                  <div className="truncate">
+                    <strong>{item.title}</strong>
+                    <span>{trackArtist(item) || item.album || item.format}</span>
+                  </div>
+                </button>
+                <Button variant="ghost" size="icon-xs" aria-label={`Remover ${item.title} da fila`} onClick={() => queue.onRemove(item.id)}>
+                  <X size={16} />
+                </Button>
+              </div>
+            })}
+            {!queue.tracks.length ? <p className="muted">Reproduza uma música para começar uma fila.</p> : null}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="now-playing-cover"><Cover cover={track.cover} size="large" /></div>
+          <div className="now-playing-meta">
+            <div className="truncate">
+              <Dialog.Title>{track.title}</Dialog.Title>
+              <p>{status}</p>
+            </div>
+            <div className="now-playing-meta-actions">
+              {isTorrent && onSave ? <Button variant="ghost" size="icon" aria-label="Salvar na biblioteca" title="Salvar na biblioteca" onClick={onSave}><Download size={22} /></Button> : null}
+              <Button variant="ghost" size="icon" aria-label={liked ? "Remover dos favoritos" : "Favoritar música"} aria-pressed={liked} className={liked ? "accent" : ""} onClick={onLike}><Heart size={24} fill={liked ? "currentColor" : "none"} /></Button>
+            </div>
+          </div>
+          {!live ? (
+            <div className="now-playing-seek">
+              <Slider max={duration || 1} step={0.1} value={Math.min(progress, duration || 1)} disabled={!duration || resolving} aria-label="Posição da música" onChange={(event) => seekTo(Number(event.target.value))} />
+              <div className="now-playing-times"><span>{formatTime(progress)}</span><span>{formatTime(duration)}</span></div>
+            </div>
+          ) : null}
+        </>
+      )}
       <div className="now-playing-controls">
         <Button variant="ghost" size="icon" aria-label={`Modo: ${labels[mode]}`} className={mode !== "order" ? "accent" : ""} onClick={() => onMode(modes[(modes.indexOf(mode) + 1) % modes.length])}>{mode === "shuffle" ? <Shuffle size={22} /> : mode === "one" ? <Repeat1 size={22} /> : <Repeat size={22} />}</Button>
         <Button variant="ghost" size="icon" aria-label="Música anterior" onClick={onPrevious}><SkipBack size={28} /></Button>
         <Button size="icon" className="play-button now-playing-play" aria-label={playing || connecting ? "Pausar" : "Reproduzir"} disabled={resolving} onClick={() => { if (playing || connecting) pause(); else play() }}>{playing || connecting ? <Pause size={28} fill="currentColor" /> : <Play size={28} fill="currentColor" />}</Button>
         <Button variant="ghost" size="icon" aria-label="Próxima música" onClick={() => onNext()}><SkipForward size={28} /></Button>
-        <Button variant="ghost" size="icon" aria-label="Abrir fila de reprodução" onClick={() => { setNowPlayingOpen(false); onQueue() }}><ListMusic size={22} /></Button>
+        <Button variant="ghost" size="icon" aria-label={showQueue ? "Voltar para a capa" : "Abrir fila de reprodução"} aria-pressed={showQueue} className={showQueue ? "now-playing-queue-toggle active" : "now-playing-queue-toggle"} onClick={toggleQueueView}><ListMusic size={22} /></Button>
       </div>
-      {onRemoteQuality && remoteQuality ? (
+      {!showQueue && onRemoteQuality && remoteQuality ? (
         <div className="now-playing-quality" role="group" aria-label="Qualidade do áudio">
           {qualities.map((option) => (
             <Button key={option.value} size="xs" variant={remoteQuality === option.value ? "secondary" : "ghost"} aria-pressed={remoteQuality === option.value} onClick={() => selectQuality(option.value)}>{option.label}</Button>
