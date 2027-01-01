@@ -136,6 +136,15 @@ export function receiveLibrary(value: ClientLibrary, library: Library): ClientLi
   return { ...receivePreferences(value, library), tracks, saveFolder, watchedFolders }
 }
 
+// Applies discover settings saved through the dedicated remote endpoint so
+// they do not remain pending in the general preferences patch.
+export function receiveDiscover(value: ClientLibrary, discover: Preferences["discover"], revision: number): ClientLibrary {
+  if (!value.base) return { ...value, discover }
+  const base = { ...value.base, discover }
+  const sent = value.sent ? { ...value.sent, discover } : null
+  return { ...value, discover, base, sent, revision: Math.max(value.revision, revision) }
+}
+
 export const receiveMoves = (value: ClientLibrary, moved: Record<string, string>): ClientLibrary => ({
   ...remapTrackIds(value, moved),
   base: value.base && remapTrackIds(value.base, moved),

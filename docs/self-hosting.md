@@ -7,7 +7,7 @@ Playmio can stream your library to your phone in two ways using the exact same H
 
 ## Self-hosting on Raspberry Pi (Tailscale + Docker)
 
-Playmio includes a headless Node.js server (`server/index.ts`) that serves your local music library, YouTube tracks, and the web/PWA interface over HTTP, reusing the same library format, watched folders, transcoding cache, and byte-range audio streaming as the desktop app.
+Playmio includes a headless Node.js server (`server/index.ts`) that serves your local music library, YouTube tracks, Discover torrent search/streaming/saving, and the web/PWA interface over HTTP, reusing the same library format, watched folders, transcoding cache, and byte-range audio streaming as the desktop app.
 
 ## Prerequisites
 
@@ -48,8 +48,14 @@ Playmio includes a headless Node.js server (`server/index.ts`) that serves your 
 | --- | --- | --- |
 | `PLAYMIO_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Address to bind |
 | `PLAYMIO_PORT` | `3847` | HTTP port |
-| `PLAYMIO_DATA_DIR` | `./data` (`/data` in Docker) | Stores `library.json`, `covers/`, and `session.secret` |
+| `PLAYMIO_DATA_DIR` | `./data` (`/data` in Docker) | Stores `library.json`, `covers/`, `downloads/`, and `session.secret` |
 | `PLAYMIO_MUSIC_DIRS` | *(empty)* (`/music` in Docker) | Comma- or path-delimiter-separated folders to index and watch |
+| `PLAYMIO_SAVE_DIR` | `<dataDir>/downloads` (`/data/downloads` in Docker) | Writable directory where saved Discover torrents are stored and imported |
+| `PLAYMIO_TORRENT_CACHE_DIR` | `<dataDir>/torrent-cache` | Temporary torrent cache wiped on startup, eviction, and shutdown |
+| `PLAYMIO_DISCOVER_PROVIDER` | `prowlarr` | Optional initial Discover provider (`prowlarr` or `torznab`) when not yet configured in `library.json` |
+| `PLAYMIO_DISCOVER_URL` | *(empty)* | Optional initial Prowlarr or Torznab URL to seed on startup |
+| `PLAYMIO_DISCOVER_API_KEY` | *(empty)* | Optional initial indexer API key to seed on startup |
+| `PLAYMIO_DISCOVER_CATEGORIES` | `3000` | Optional initial indexer category filter |
 | `PLAYMIO_STATIC_DIR` | `../dist` (`/app/dist` in Docker) | Built frontend directory |
 | `PLAYMIO_PASSWORD` | *(empty)* | Enables session-cookie authentication when set |
 | `PLAYMIO_SESSION_SECRET` | *(auto-generated)* | HMAC secret for signing session cookies; persisted in `session.secret` if omitted |
@@ -59,6 +65,14 @@ Playmio includes a headless Node.js server (`server/index.ts`) that serves your 
 ## Mobile audio quality and iOS compatibility
 
 Remote clients can switch between **Móvel (128k)**, **Alta (192k)**, and **Original** in the player (mobile browsers default to `128k`). When transcoding is requested, the server uses `ffmpeg` to produce a faststart M4A/AAC file (`audio/mp4`) in a temporary LRU cache so iOS Safari gets full byte-range seeking and significantly lower mobile data usage for FLAC, WAV, OGG, Opus, and high-bitrate files. Files that are already iOS-compatible (MP3/M4A/AAC) at or below the target bitrate are served without re-encoding.
+
+## Discover (Prowlarr / Jackett) on the headless server
+
+The headless server supports **Discover** directly from the web/mobile PWA:
+
+1. Open **Descobrir** → **Configurar indexador** (or **Configurações → Indexador**) and enter your Prowlarr or Jackett (Torznab) address and API key. *(You can also seed them on first start via `PLAYMIO_DISCOVER_URL` and `PLAYMIO_DISCOVER_API_KEY`.)*
+2. Search your indexer, preview tracks by streaming, or click **Salvar álbum** / **Salvar na biblioteca** to download selected audio files into `PLAYMIO_SAVE_DIR` (`/data/downloads` by default, so `/music` can stay mounted read-only). Saved files are automatically imported into `library.json` and become available in the PWA and OpenSubsonic apps.
+3. Torrents follow the same stream-only policy as the desktop app ([ADR 2](adr/0002-stream-only-torrents.md)): active torrents upload as well as download while streaming or saving, idle torrents are evicted, and the cache is wiped on restart and shutdown.
 
 ## YouTube tracks and livestreams
 

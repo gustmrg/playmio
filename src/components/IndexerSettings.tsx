@@ -3,10 +3,17 @@ import { ExternalLink, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { InfoTip } from "@/components/ui/info-tip"
-import { INDEXER_GUIDE_URL, errorMessage, type DiscoverConnection, type DiscoverProvider, type DiscoverSettings } from "@/library"
+import { INDEXER_GUIDE_URL, errorMessage, type DiscoverConnection, type DiscoverProvider, type DiscoverSettings, type DiscoverTest } from "@/library"
 
-export function IndexerSettings({ settings, onSave, loaded }: { settings: DiscoverSettings; onSave: (settings: DiscoverSettings) => void; loaded: boolean }) {
+export function IndexerSettings({ settings, onSave, onTest, loaded, enabled }: {
+  settings: DiscoverSettings
+  onSave: (settings: DiscoverSettings) => Promise<void> | void
+  onTest: (settings: DiscoverSettings) => Promise<DiscoverTest>
+  loaded: boolean
+  enabled: boolean
+}) {
   const [draft, setDraft] = useState(settings)
+  const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState("")
 
@@ -20,26 +27,33 @@ export function IndexerSettings({ settings, onSave, loaded }: { settings: Discov
     setDraft({ ...draft, ...(profiles[provider] ?? { url: "", apiKey: "", categories: "3000" }), provider, profiles })
     setTestResult("")
   }
-  const save = () => {
-    onSave(cleaned())
-    setTestResult("Configurações do indexador salvas.")
+  const save = async () => {
+    if (!enabled || saving) return
+    setSaving(true)
+    setTestResult("")
+    try {
+      await onSave(cleaned())
+      setTestResult("Configurações do indexador salvas.")
+    } catch (error) {
+      setTestResult(errorMessage(error, "Não foi possível salvar as configurações do indexador."))
+    } finally { setSaving(false) }
   }
 
   const test = async () => {
-    if (!window.desktop) return
+    if (!enabled || testing) return
     setTesting(true)
     setTestResult("")
     try {
-      const { hint } = await window.desktop.testDiscover(cleaned())
+      const { hint } = await onTest(cleaned())
       setTestResult(`Conexão OK — ${hint}.`)
     } catch (error) {
       setTestResult(errorMessage(error, "Falha ao conectar."))
     } finally { setTesting(false) }
   }
 
-  return <form className="indexer-form" onSubmit={(event) => { event.preventDefault(); save() }}>
+  return <form className="indexer-form" onSubmit={(event) => { event.preventDefault(); void save() }}>
     <p className="muted">Conecte uma instância do Prowlarr ou Jackett rodando separadamente. Nada é buscado sem esta configuração.{" "}<a className="inline-link" href={INDEXER_GUIDE_URL} target="_blank" rel="noreferrer">Guia de configuração <ExternalLink size={12} aria-hidden="true" /></a></p>
-    <fieldset disabled={!window.desktop || !loaded || testing}>
+    <fieldset disabled={!enabled || !loaded || testing || saving}>
       <div className="provider-toggle" role="group" aria-label="Tipo de indexador">
         <Button type="button" size="sm" variant={prowlarr ? "default" : "outline"} aria-pressed={prowlarr} onClick={() => switchProvider("prowlarr")}>Prowlarr</Button>
         <Button type="button" size="sm" variant={prowlarr ? "outline" : "default"} aria-pressed={!prowlarr} onClick={() => switchProvider("torznab")}>Torznab (Jackett)</Button>
@@ -58,12 +72,12 @@ export function IndexerSettings({ settings, onSave, loaded }: { settings: Discov
       </div>
       {testResult ? <p className={`muted ${(testResult.startsWith("Conexão OK") || testResult.endsWith("salvas.")) ? "discover-ok" : "discover-error"}`} role="status">{testResult}</p> : null}
       <div className="sheet-actions">
-        <Button type="submit" disabled={!draft.url.trim() || !draft.apiKey.trim()}>Salvar</Button>
-        <Button type="button" variant="outline" disabled={testing || !draft.url.trim() || !draft.apiKey.trim()} onClick={() => void test()}>{testing ? <Loader2 className="spin" size={14} /> : null}Testar conexão</Button>
+        <Button type="submit" disabled={saving || !draft.url.trim() || !draft.apiKey.trim()}>{saving ? <Loader2 className="spin" size={14} /> : null}Salvar</Button>
+        <Button type="button" variant="outline" disabled={testing || saving || !draft.url.trim() || !draft.apiKey.trim()} onClick={() => void test()}>{testing ? <Loader2 className="spin" size={14} /> : null}Testar conexão</Button>
         <Button type="button" variant="ghost" onClick={() => { setDraft(settings); setTestResult("") }}>Descartar alterações</Button>
       </div>
       <p className="muted">Streams por torrent participam da rede BitTorrent: seu IP é visto pelos pares. Nada é semeado depois de tocar ou salvar, e o cache é apagado.</p>
     </fieldset>
-    {!window.desktop ? <p className="muted">A conexão com indexadores está disponível no aplicativo desktop.</p> : null}
+    {!enabled ? <p className="muted">A conexão com indexadores está disponível no aplicativo desktop ou no servidor headless do Playmio.</p> : null}
   </form>
 }

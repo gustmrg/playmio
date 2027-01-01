@@ -437,7 +437,10 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
           <Dialog.Title>{track.title}</Dialog.Title>
           <p>{status}</p>
         </div>
-        <Button variant="ghost" size="icon" aria-label={liked ? "Remover dos favoritos" : "Favoritar música"} aria-pressed={liked} className={liked ? "accent" : ""} onClick={onLike}><Heart size={24} fill={liked ? "currentColor" : "none"} /></Button>
+        <div className="now-playing-meta-actions">
+          {isTorrent && onSave ? <Button variant="ghost" size="icon" aria-label="Salvar na biblioteca" title="Salvar na biblioteca" onClick={onSave}><Download size={22} /></Button> : null}
+          <Button variant="ghost" size="icon" aria-label={liked ? "Remover dos favoritos" : "Favoritar música"} aria-pressed={liked} className={liked ? "accent" : ""} onClick={onLike}><Heart size={24} fill={liked ? "currentColor" : "none"} /></Button>
+        </div>
       </div>
       {!live ? (
         <div className="now-playing-seek">

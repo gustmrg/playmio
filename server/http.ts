@@ -5,18 +5,21 @@ import path from "node:path"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import type { ReadableStream as NodeReadableStream } from "node:stream/web"
-import type { AudioQuality, PreferencesUpdate, YouTubeResolved } from "../shared/types.ts"
+import type { AudioQuality, DiscoverResult, DiscoverSettings, DiscoverTest, PreferencesUpdate, YouTubeResolved } from "../shared/types.ts"
 import type { EventChannels } from "../shared/ipc.ts"
 import { audioResponse, fileAudioResponse } from "../electron/audio.ts"
+import { cleanDiscoverSettings, isDiscoverConfigured, searchDiscover, testDiscover } from "../electron/discover.ts"
 import { coverResponse } from "../electron/metadata.ts"
 import type { LocalLibrary } from "../electron/library.ts"
 import { isPreferencesPatch, isWithin } from "../electron/library.ts"
 import type { LiveStreams } from "../electron/live.ts"
+import type { TorrentEngine } from "../electron/torrent.ts"
 import { parseAudioQuality, type TranscodeCache } from "../electron/transcode.ts"
 import { clearSessionCookie, createSessionCookie, isAuthenticated, verifyPassword } from "./auth.ts"
 import { handleSubsonicRequest } from "./subsonic.ts"
 
 const MAX_LOGIN_BYTES = 16 * 1024
+const MAX_DISCOVER_BYTES = 64 * 1024
 const MAX_PREFERENCES_BYTES = 5 * 1024 * 1024
 
 const STATIC_TYPES: Record<string, string> = {
@@ -39,12 +42,21 @@ const STATIC_TYPES: Record<string, string> = {
 
 const NO_CACHE_FILES = new Set(["index.html", "sw.js", "manifest.webmanifest"])
 
-export type ServerEvent = "library:tracks" | "library:moved" | "library:preferences"
+export type ServerEvent = "library:tracks" | "library:moved" | "library:preferences" | "torrent:progress" | "torrent:saved"
 
 export type RemoteYouTubeOptions = {
   resolve: (id: string, fresh?: boolean) => Promise<YouTubeResolved>
   lives?: LiveStreams
   fetch?: typeof fetch
+}
+
+export type RemoteDiscoverOptions = {
+  torrents: TorrentEngine
+  // Only headless servers allow HTTP clients to read/edit indexer settings
+  // (including the API key); desktop's embedded remote server keeps them local.
+  allowSettings?: boolean
+  search?: (settings: DiscoverSettings, query: unknown) => Promise<{ results: DiscoverResult[] }>
+  test?: (settings: DiscoverSettings) => Promise<DiscoverTest>
 }
 
 export type PlaymioServerOptions = {
@@ -56,6 +68,7 @@ export type PlaymioServerOptions = {
   heartbeatMs?: number
   transcoder?: TranscodeCache
   youtube?: RemoteYouTubeOptions
+  discover?: RemoteDiscoverOptions
   // Lets Electron share its single serialized mutation queue with the embedded
   // HTTP server so remote preference edits never race with desktop IPC writes.
   enqueue?: <T>(action: () => T | Promise<T>) => Promise<T>
@@ -166,7 +179,7 @@ async function serveStatic(res: ServerResponse, staticDir: string, pathname: str
 }
 
 export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServer {
-  const { library, coversDir, staticDir, heartbeatMs = 25_000, transcoder, youtube, onPreferencesSaved } = options
+  const { library, coversDir, staticDir, heartbeatMs = 25_000, transcoder, youtube, discover, onPreferencesSaved } = options
   const password = options.password?.trim() || ""
   const sessionSecret = options.sessionSecret || ""
   const sseClients = new Set<ServerResponse>()
@@ -212,36 +225,38 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
     const webReq = new Request(`http://track/${id}`, { method, headers })
     if (quality !== "original" && transcoder && /^[a-f0-9]{64}$/.test(id)) {
       const filePath = await library.resolveTrack(id).catch(() => null)
-      if (!filePath) {
+      if (filePath) {
+        const meta = library.tracks.get(id)
+        try {
+          const result = await transcoder.resolveFile({
+            id,
+            filePath,
+            size: meta?.size,
+            modifiedAt: meta?.modifiedAt,
+            duration: meta?.duration,
+            quality,
+          })
+          const response = await fileAudioResponse(webReq, result.filePath, result.contentType)
+          response.headers.set("X-Playmio-Transcode", result.transcoded ? "transcoded" : "bypassed")
+          await sendWebResponse(res, response, headOnly)
+          return
+        } catch (error) {
+          // Fall back to the original file if ffmpeg is unavailable or fails
+          // so playback still works on hosts without ffmpeg installed.
+          console.error(`Transcode failed for ${id}:`, error instanceof Error ? error.message : String(error))
+          const response = await fileAudioResponse(webReq, filePath)
+          response.headers.set("X-Playmio-Transcode", "fallback")
+          await sendWebResponse(res, response, headOnly)
+          return
+        }
+      }
+      if (!discover?.torrents) {
         res.writeHead(404)
         res.end()
         return
       }
-      const meta = library.tracks.get(id)
-      try {
-        const result = await transcoder.resolveFile({
-          id,
-          filePath,
-          size: meta?.size,
-          modifiedAt: meta?.modifiedAt,
-          duration: meta?.duration,
-          quality,
-        })
-        const response = await fileAudioResponse(webReq, result.filePath, result.contentType)
-        response.headers.set("X-Playmio-Transcode", result.transcoded ? "transcoded" : "bypassed")
-        await sendWebResponse(res, response, headOnly)
-        return
-      } catch (error) {
-        // Fall back to the original file if ffmpeg is unavailable or fails
-        // so playback still works on hosts without ffmpeg installed.
-        console.error(`Transcode failed for ${id}:`, error instanceof Error ? error.message : String(error))
-        const response = await fileAudioResponse(webReq, filePath)
-        response.headers.set("X-Playmio-Transcode", "fallback")
-        await sendWebResponse(res, response, headOnly)
-        return
-      }
     }
-    const response = await audioResponse(webReq, library)
+    const response = await audioResponse(webReq, library, discover?.torrents)
     await sendWebResponse(res, response, headOnly)
   }
 
@@ -383,8 +398,150 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
     }
 
     if (pathname === "/api/library" && method === "GET") {
-      sendJson(res, 200, library.snapshot())
+      const snapshot = library.snapshot()
+      sendJson(res, 200, discover?.allowSettings ? snapshot : { ...snapshot, discover: cleanDiscoverSettings({}) })
       return
+    }
+
+    if (pathname === "/api/discover/status" && method === "GET") {
+      sendJson(res, 200, {
+        enabled: Boolean(discover),
+        allowSettings: Boolean(discover?.allowSettings),
+        configured: discover ? isDiscoverConfigured(library.preferences.discover) : false,
+        saveFolder: discover ? library.saveFolderPath() : "",
+      })
+      return
+    }
+
+    if (pathname.startsWith("/api/discover/") || pathname.startsWith("/api/torrent/")) {
+      if (!discover) {
+        sendJson(res, 503, { error: "O Descobrir não está habilitado neste servidor." })
+        return
+      }
+      const runDiscoverAction = async (action: () => Promise<unknown> | unknown) => {
+        try {
+          sendJson(res, 200, await action())
+        } catch (error) {
+          const status = typeof error === "object" && error && "status" in error && typeof (error as { status: unknown }).status === "number"
+            ? (error as { status: number }).status
+            : 400
+          sendJson(res, status, { error: error instanceof Error ? error.message : "Erro ao processar a solicitação." })
+        }
+      }
+
+      if (pathname === "/api/discover/settings" && method === "PUT") {
+        if (!discover.allowSettings) {
+          sendJson(res, 403, { error: "As configurações do indexador só podem ser editadas no aplicativo desktop." })
+          return
+        }
+        await runDiscoverAction(async () => {
+          const body = await readJsonBody(req, MAX_DISCOVER_BYTES)
+          if (!body || typeof body !== "object" || Array.isArray(body)) {
+            throw Object.assign(new Error("Configurações do indexador inválidas."), { status: 400 })
+          }
+          const cleaned = cleanDiscoverSettings(body)
+          const revision = await enqueue(async () => {
+            const update = await library.patchPreferences({ discover: cleaned })
+            return update.revision
+          })
+          return { settings: library.preferences.discover, revision }
+        })
+        return
+      }
+
+      if (pathname === "/api/discover/test" && method === "POST") {
+        if (!discover.allowSettings) {
+          sendJson(res, 403, { error: "As configurações do indexador só podem ser editadas no aplicativo desktop." })
+          return
+        }
+        await runDiscoverAction(async () => {
+          const body = await readJsonBody(req, MAX_DISCOVER_BYTES)
+          const settings = body && typeof body === "object" && !Array.isArray(body)
+            ? cleanDiscoverSettings(body)
+            : library.preferences.discover
+          return (discover.test ?? testDiscover)(settings)
+        })
+        return
+      }
+
+      if (pathname === "/api/discover/search" && method === "POST") {
+        await runDiscoverAction(async () => {
+          const body = await readJsonBody(req, MAX_DISCOVER_BYTES)
+          const query = body && typeof body === "object" ? (body as { query?: unknown }).query : ""
+          return (discover.search ?? searchDiscover)(library.preferences.discover, query)
+        })
+        return
+      }
+
+      if (pathname === "/api/torrent/expand" && method === "POST") {
+        await runDiscoverAction(async () => {
+          const body = await readJsonBody(req, MAX_DISCOVER_BYTES)
+          const source = body && typeof body === "object" ? (body as { source?: unknown }).source : ""
+          return discover.torrents.expand(source)
+        })
+        return
+      }
+
+      if (pathname === "/api/torrent/prepare" && method === "POST") {
+        await runDiscoverAction(async () => {
+          const body = await readJsonBody(req, MAX_DISCOVER_BYTES)
+          const source = body && typeof body === "object" ? (body as { source?: unknown }).source : ""
+          const fileIndex = body && typeof body === "object" ? Number((body as { fileIndex?: unknown }).fileIndex) : Number.NaN
+          if (!Number.isInteger(fileIndex) || fileIndex < 0) {
+            throw Object.assign(new Error("Índice de arquivo inválido."), { status: 400 })
+          }
+          const prepared = await discover.torrents.prepare(source, fileIndex)
+          return { ...prepared, url: `./media/track/${prepared.id}` }
+        })
+        return
+      }
+
+      if (pathname === "/api/torrent/release" && method === "POST") {
+        await runDiscoverAction(async () => {
+          const body = await readJsonBody(req, MAX_DISCOVER_BYTES)
+          const id = body && typeof body === "object" ? (body as { id?: unknown }).id : ""
+          if (typeof id !== "string" || !id) {
+            throw Object.assign(new Error("Faixa de torrent inválida."), { status: 400 })
+          }
+          discover.torrents.release(id)
+          return { ok: true }
+        })
+        return
+      }
+
+      if (pathname === "/api/torrent/stop" && method === "POST") {
+        await runDiscoverAction(async () => {
+          const body = await readJsonBody(req, MAX_DISCOVER_BYTES)
+          const infoHash = body && typeof body === "object" ? (body as { infoHash?: unknown }).infoHash : undefined
+          const includeSaves = Boolean(body && typeof body === "object" && (body as { includeSaves?: unknown }).includeSaves === true)
+          if (typeof infoHash === "string" && infoHash) discover.torrents.stop(infoHash)
+          else await discover.torrents.stopAll({ includeSaves })
+          return { ok: true }
+        })
+        return
+      }
+
+      if (pathname === "/api/torrent/save" && method === "POST") {
+        await runDiscoverAction(async () => {
+          const body = await readJsonBody(req, MAX_DISCOVER_BYTES)
+          const source = body && typeof body === "object" ? (body as { source?: unknown }).source : ""
+          const fileIndexes = body && typeof body === "object" ? (body as { fileIndexes?: unknown }).fileIndexes : []
+          return discover.torrents.save(source, fileIndexes, library.saveFolderPath())
+        })
+        return
+      }
+
+      if (pathname === "/api/torrent/save-track" && method === "POST") {
+        await runDiscoverAction(async () => {
+          const body = await readJsonBody(req, MAX_DISCOVER_BYTES)
+          const id = body && typeof body === "object" ? (body as { id?: unknown }).id : ""
+          if (typeof id !== "string" || !id) {
+            throw Object.assign(new Error("Faixa de torrent inválida."), { status: 400 })
+          }
+          return discover.torrents.saveTrack(id, library.saveFolderPath())
+        })
+        return
+      }
     }
 
     if (pathname === "/api/preferences" && method === "PATCH") {

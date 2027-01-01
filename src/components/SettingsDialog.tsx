@@ -5,15 +5,19 @@ import { Button } from "@/components/ui/button"
 import { IndexerSettings } from "@/components/IndexerSettings"
 import { RemoteAccessSettings } from "@/components/RemoteAccessSettings"
 import { UpdateSettings } from "@/components/UpdateSettings"
-import type { DiscoverSettings } from "@/library"
+import type { AppMode } from "@/api"
+import type { DiscoverSettings, DiscoverTest } from "@/library"
 
 export type SettingsSection = "storage" | "remote" | "indexer" | "updates"
 
-export function SettingsDialog({ open, onOpenChange, saveFolder, loaded, onChooseSaveFolder, section, onSectionChange, discover, onSaveDiscover }: {
+export function SettingsDialog({ open, onOpenChange, appMode, saveFolder, loaded, onChooseSaveFolder, section, onSectionChange, discover, canEditIndexer, onSaveDiscover, onTestDiscover }: {
+  appMode: AppMode
   section: SettingsSection
   onSectionChange: (section: SettingsSection) => void
   discover: DiscoverSettings
-  onSaveDiscover: (settings: DiscoverSettings) => void
+  canEditIndexer: boolean
+  onSaveDiscover: (settings: DiscoverSettings) => Promise<void> | void
+  onTestDiscover: (settings: DiscoverSettings) => Promise<DiscoverTest>
   open: boolean
   onOpenChange: (open: boolean) => void
   saveFolder: string
@@ -22,6 +26,8 @@ export function SettingsDialog({ open, onOpenChange, saveFolder, loaded, onChoos
 }) {
   const [choosing, setChoosing] = useState(false)
   const [error, setError] = useState("")
+  const remote = appMode === "remote"
+  const activeSection: SettingsSection = remote && section !== "indexer" && section !== "storage" ? "indexer" : section
   const choose = async () => {
     setChoosing(true)
     setError("")
@@ -35,35 +41,42 @@ export function SettingsDialog({ open, onOpenChange, saveFolder, loaded, onChoos
       <Dialog.Backdrop className="settings-backdrop" />
       <Dialog.Popup className="settings-dialog">
         <div className="settings-heading"><Dialog.Title>Configurações</Dialog.Title><Dialog.Close render={<Button variant="ghost" size="icon" aria-label="Fechar configurações" />}><X /></Dialog.Close></div>
-        <Dialog.Description className="muted">Gerencie o armazenamento das músicas, o acesso remoto pelo celular, seu indexador e as atualizações do Playmio.</Dialog.Description>
+        <Dialog.Description className="muted">{remote ? "Configure o indexador de torrents e consulte onde o servidor salva as músicas baixadas." : "Gerencie o armazenamento das músicas, o acesso remoto pelo celular, seu indexador e as atualizações do Playmio."}</Dialog.Description>
         <div className="settings-layout">
           <nav className="settings-nav" aria-label="Seções das configurações">
-            <Button variant="ghost" className={section === "storage" ? "active" : ""} aria-current={section === "storage" ? "page" : undefined} aria-controls="settings-storage" onClick={() => onSectionChange("storage")}><FolderOpen size={16} />Armazenamento</Button>
-            <Button variant="ghost" className={section === "remote" ? "active" : ""} aria-current={section === "remote" ? "page" : undefined} aria-controls="settings-remote" onClick={() => onSectionChange("remote")}><Smartphone size={16} />Acesso remoto</Button>
-            <Button variant="ghost" className={section === "indexer" ? "active" : ""} aria-current={section === "indexer" ? "page" : undefined} aria-controls="settings-indexer" onClick={() => onSectionChange("indexer")}><Settings2 size={16} />Indexador</Button>
-            <Button variant="ghost" className={section === "updates" ? "active" : ""} aria-current={section === "updates" ? "page" : undefined} aria-controls="settings-updates" onClick={() => onSectionChange("updates")}><RefreshCw size={16} />Atualizações</Button>
+            {remote ? <>
+              <Button variant="ghost" className={activeSection === "indexer" ? "active" : ""} aria-current={activeSection === "indexer" ? "page" : undefined} aria-controls="settings-indexer" onClick={() => onSectionChange("indexer")}><Settings2 size={16} />Indexador</Button>
+              <Button variant="ghost" className={activeSection === "storage" ? "active" : ""} aria-current={activeSection === "storage" ? "page" : undefined} aria-controls="settings-storage" onClick={() => onSectionChange("storage")}><FolderOpen size={16} />Armazenamento</Button>
+            </> : <>
+              <Button variant="ghost" className={activeSection === "storage" ? "active" : ""} aria-current={activeSection === "storage" ? "page" : undefined} aria-controls="settings-storage" onClick={() => onSectionChange("storage")}><FolderOpen size={16} />Armazenamento</Button>
+              <Button variant="ghost" className={activeSection === "remote" ? "active" : ""} aria-current={activeSection === "remote" ? "page" : undefined} aria-controls="settings-remote" onClick={() => onSectionChange("remote")}><Smartphone size={16} />Acesso remoto</Button>
+              <Button variant="ghost" className={activeSection === "indexer" ? "active" : ""} aria-current={activeSection === "indexer" ? "page" : undefined} aria-controls="settings-indexer" onClick={() => onSectionChange("indexer")}><Settings2 size={16} />Indexador</Button>
+              <Button variant="ghost" className={activeSection === "updates" ? "active" : ""} aria-current={activeSection === "updates" ? "page" : undefined} aria-controls="settings-updates" onClick={() => onSectionChange("updates")}><RefreshCw size={16} />Atualizações</Button>
+            </>}
           </nav>
           <div className="settings-panels">
-        <section id="settings-storage" hidden={section !== "storage"} className="settings-section" aria-labelledby="storage-heading">
+        <section id="settings-storage" hidden={activeSection !== "storage"} className="settings-section" aria-labelledby="storage-heading">
           <h2 id="storage-heading"><FolderOpen size={18} />Armazenamento</h2>
           <div className="save-folder"><span>Pasta das músicas salvas</span><code className="settings-path">{saveFolder || (window.desktop ? "Carregando…" : "Disponível no aplicativo desktop")}</code></div>
-          <p className="muted">A alteração vale para novos downloads. As músicas já salvas ou importadas continuam nas pastas originais.</p>
-          <Button variant="outline" disabled={!window.desktop || !loaded || choosing} onClick={() => void choose()}>{choosing ? <Loader2 className="spin" size={16} /> : <FolderOpen size={16} />}Escolher pasta</Button>
-          {error ? <p className="discover-error" role="alert">{error}</p> : null}
-          <p className="muted">A pasta escolhida é salva automaticamente neste computador.</p>
+          {remote ? <p className="muted">No servidor headless, a pasta de salvamento é controlada pela variável <code>PLAYMIO_SAVE_DIR</code> (padrão <code>/data/downloads</code>).</p> : <>
+            <p className="muted">A alteração vale para novos downloads. As músicas já salvas ou importadas continuam nas pastas originais.</p>
+            <Button variant="outline" disabled={!window.desktop || !loaded || choosing} onClick={() => void choose()}>{choosing ? <Loader2 className="spin" size={16} /> : <FolderOpen size={16} />}Escolher pasta</Button>
+            {error ? <p className="discover-error" role="alert">{error}</p> : null}
+            <p className="muted">A pasta escolhida é salva automaticamente neste computador.</p>
+          </>}
         </section>
-        <section id="settings-remote" hidden={section !== "remote"} className="settings-section" aria-labelledby="remote-heading">
+        {!remote ? <section id="settings-remote" hidden={activeSection !== "remote"} className="settings-section" aria-labelledby="remote-heading">
           <h2 id="remote-heading"><Smartphone size={18} />Acesso remoto</h2>
           <RemoteAccessSettings />
-        </section>
-        <section id="settings-indexer" hidden={section !== "indexer"} className="settings-section" aria-labelledby="indexer-heading">
+        </section> : null}
+        <section id="settings-indexer" hidden={activeSection !== "indexer"} className="settings-section" aria-labelledby="indexer-heading">
           <h2 id="indexer-heading"><Settings2 size={18} />Indexador de torrents</h2>
-          {loaded ? <IndexerSettings settings={discover} onSave={onSaveDiscover} loaded={loaded} /> : <p className="muted">Carregando configurações…</p>}
+          {loaded ? <IndexerSettings settings={discover} onSave={onSaveDiscover} onTest={onTestDiscover} loaded={loaded} enabled={canEditIndexer} /> : <p className="muted">Carregando configurações…</p>}
         </section>
-        <section id="settings-updates" hidden={section !== "updates"} className="settings-section" aria-labelledby="updates-heading">
+        {!remote ? <section id="settings-updates" hidden={activeSection !== "updates"} className="settings-section" aria-labelledby="updates-heading">
           <h2 id="updates-heading"><RefreshCw size={18} />Atualizações</h2>
           <UpdateSettings />
-        </section>
+        </section> : null}
           </div>
         </div>
         <div className="settings-footer"><Dialog.Close render={<Button />}>Concluir</Dialog.Close></div>

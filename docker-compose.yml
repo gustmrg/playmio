@@ -23,6 +23,9 @@ services:
     image: containrrr/watchtower:latest
     container_name: playmio-watchtower
     restart: unless-stopped
+    environment:
+      # Docker Engine 29+ requires API >= 1.40; Watchtower 1.7 defaults to 1.25.
+      DOCKER_API_VERSION: "1.44"
     command: --label-enable --cleanup --interval 300
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

@@ -21,13 +21,16 @@ ENV NODE_ENV=production \
     PLAYMIO_PORT=3847 \
     PLAYMIO_DATA_DIR=/data \
     PLAYMIO_MUSIC_DIRS=/music \
+    PLAYMIO_SAVE_DIR=/data/downloads \
     PLAYMIO_STATIC_DIR=/app/dist
 
 COPY package.json package-lock.json ./
-# The headless server only uses pure-JS dependencies (music-metadata); skipping
-# native postinstall scripts (e.g. webtorrent's node-datachannel) keeps ARM64
-# QEMU builds fast and immune to prebuild download failures.
-RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+# Skip unrelated native postinstall scripts under QEMU, then fetch only the
+# prebuilt N-API binary required by webtorrent (TCP-only peers, no compiler).
+RUN npm ci --omit=dev --ignore-scripts \
+    && (cd node_modules/node-datachannel && ../../node_modules/.bin/prebuild-install -r napi) \
+    && node -e 'import("webtorrent").then(() => process.exit(0))' \
+    && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY shared ./shared
