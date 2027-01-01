@@ -144,6 +144,8 @@ async function main() {
         if (!result.changed) return
         if (Object.keys(result.moved).length) playmio.broadcast("library:moved", result.moved)
         playmio.broadcast("library:tracks", library.snapshot().tracks)
+      }).catch((error: unknown) => {
+        console.error(`[${new Date().toISOString()}] Folder reconciliation failed:`, error instanceof Error ? error.stack || error.message : String(error))
       })
     },
   })

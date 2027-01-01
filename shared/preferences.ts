@@ -116,8 +116,15 @@ export function saveFinished(value: ClientLibrary, revision: number): ClientLibr
   if (!value.base || !value.sent) return value
   if (revision > value.revision) return { ...value, base: value.sent, sent: null, revision }
   // An update that already includes this save arrived first, possibly with
-  // later changes from other clients on top; keep those.
-  return { ...value, ...rebase(value.sent, value, value.base), sent: null }
+  // later changes from other clients on top; keep those, while carrying
+  // device-local and discover fields that PreferencesUpdate does not broadcast.
+  const base: Preferences = {
+    ...value.base,
+    volume: value.sent.volume,
+    viewMode: value.sent.viewMode,
+    discover: value.sent.discover,
+  }
+  return { ...value, ...rebase(value.sent, value, base), base, sent: null }
 }
 
 // Takes the stored state and puts unsaved local edits back on top. Volume and

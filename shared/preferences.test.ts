@@ -156,3 +156,29 @@ test("receiveDiscover updates stored discover settings without leaving a pending
   assert.equal(pendingPatch(updated), null)
   assert.equal(pendingPatch(saveFinished(updated, 6)), null)
 })
+
+test("a save reply arriving after an SSE update does not revert device-local viewMode or volume", () => {
+  let value: ClientLibrary = { ...client(), viewMode: "grid", volume: 0.35 }
+  value = saveStarted(value, pendingPatch(value)!)
+  // The server broadcasts library:preferences (without viewMode/volume) before the HTTP reply arrives.
+  value = receivePreferences(value, update({ revision: 2 }))
+  assert.equal(value.viewMode, "grid")
+  assert.equal(value.volume, 0.35)
+
+  value = saveFinished(value, 2)
+  assert.equal(value.viewMode, "grid")
+  assert.equal(value.volume, 0.35)
+  assert.equal(pendingPatch(value), null)
+})
+
+test("rapid viewMode toggles while saving stay on the latest choice after SSE and save reply", () => {
+  let value: ClientLibrary = { ...client(), viewMode: "grid" }
+  value = saveStarted(value, pendingPatch(value)!)
+  // User toggles back to list while the grid save is still in flight.
+  value = { ...value, viewMode: "list" }
+  value = receivePreferences(value, update({ playlists: [{ id: "p3", name: "Outro", trackIds: [] }], revision: 2 }))
+  value = saveFinished(value, 2)
+  assert.equal(value.viewMode, "list")
+  assert.deepEqual(value.playlists.map((p) => p.id), ["p3"])
+  assert.deepEqual(pendingPatch(value), { viewMode: "list" })
+})
