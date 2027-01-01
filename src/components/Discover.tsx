@@ -131,10 +131,10 @@ export function Discover({ available, canConfigure, settings, progress, saveFold
         <Button type="submit" disabled={!available || !configured || searching || !query.trim()}>{searching ? <Loader2 className="spin" size={16} /> : <Search size={16} />}Buscar</Button>
         <Button type="button" variant="outline" size="icon" aria-label="Atualizar resultados" title="Pesquisar novamente com o texto atual" disabled={!available || !configured || searching || !query.trim()} onClick={() => void search()}><RefreshCw size={16} /></Button>
       </form>
-      <div className="discover-actions">
+      <div className={`discover-actions ${active.length ? "has-active" : ""}`}>
         {active.length ? <span className="muted discover-live">{active.length} torrent(s) baixando · {Math.round(active[0].progress * 100)}%</span> : null}
         {active.length ? <Button variant="outline" disabled={!!stopping} onClick={() => void stop()}><Square size={14} />Parar todos os torrents</Button> : null}
-        {canConfigure && configured ? <Button variant="outline" size="icon" aria-label="Configurar indexador" title="Configurar indexador" onClick={onOpenIndexerSettings}><Settings2 size={16} /></Button> : null}
+        {canConfigure && configured ? <Button className="discover-settings-btn" variant="outline" size="icon" aria-label="Configurar indexador" title="Configurar indexador" onClick={onOpenIndexerSettings}><Settings2 size={16} /></Button> : null}
       </div>
     </div>
 
