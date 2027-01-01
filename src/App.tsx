@@ -597,7 +597,37 @@ export default function App() {
       </section>
     </main>
     {settingsOpen ? <SettingsDialog appMode={appMode} section={settingsSection} onSectionChange={setSettingsSection} discover={discover} canEditIndexer={canEditIndexer} onSaveDiscover={saveDiscoverSettings} onTestDiscover={testDiscoverSettings} open={settingsOpen} onOpenChange={setSettingsOpen} saveFolder={library.saveFolder || remoteDiscover.saveFolder} loaded={loaded} onChooseSaveFolder={chooseSaveFolder} /> : null}
-    <Player ref={playerControls} onPlayingChange={setPlaying} track={trackMap.get(selection.id)} request={selection.request} liked={likedIds.has(selection.id)} volume={volume} mode={mode} remoteQuality={appMode === "remote" ? remoteQuality : undefined} onRemoteQuality={appMode === "remote" ? changeRemoteQuality : undefined} torrentStatus={(() => { const track = trackMap.get(selection.id); return track?.source === "torrent" && track.infoHash ? torrentProgress.get(track.infoHash) : undefined })()} onVolume={(value) => setLibrary((previous) => ({ ...previous, volume: value }))} onMode={setMode} onLike={() => toggleLike(selection.id)} onNext={next} onPrevious={() => { if (queue.length) play(queue[(queue.indexOf(selection.id) - 1 + queue.length) % queue.length]) }} onQueue={() => setQueueOpen(true)} onStarted={started} onError={notify} onSave={() => void saveCurrentTorrentTrack()} />
+    <Player
+      ref={playerControls}
+      onPlayingChange={setPlaying}
+      track={trackMap.get(selection.id)}
+      request={selection.request}
+      liked={likedIds.has(selection.id)}
+      volume={volume}
+      mode={mode}
+      remoteQuality={appMode === "remote" ? remoteQuality : undefined}
+      onRemoteQuality={appMode === "remote" ? changeRemoteQuality : undefined}
+      torrentStatus={(() => { const track = trackMap.get(selection.id); return track?.source === "torrent" && track.infoHash ? torrentProgress.get(track.infoHash) : undefined })()}
+      queue={{
+        tracks: fromIds(queue),
+        onPlay: (id) => play(id),
+        onRemove: (id) => {
+          setQueue((ids) => ids.filter((item) => item !== id))
+          if (selection.id === id) setSelection((value) => ({ id: "", request: value.request + 1 }))
+        },
+        onClear: () => { setQueue([]); setSelection((value) => ({ id: "", request: value.request + 1 })) },
+        onSaveAsPlaylist: () => openEditor(undefined, queue),
+      }}
+      onVolume={(value) => setLibrary((previous) => ({ ...previous, volume: value }))}
+      onMode={setMode}
+      onLike={() => toggleLike(selection.id)}
+      onNext={next}
+      onPrevious={() => { if (queue.length) play(queue[(queue.indexOf(selection.id) - 1 + queue.length) % queue.length]) }}
+      onQueue={() => setQueueOpen(true)}
+      onStarted={started}
+      onError={notify}
+      onSave={() => void saveCurrentTorrentTrack()}
+    />
     <nav className="mobile-nav" aria-label="Navegação móvel">
       {mobileNavItems.map(({ id, label, icon: Icon }) => (
         <button key={id} type="button" className={`mobile-nav-item ${view === id ? "active" : ""}`} aria-current={view === id ? "page" : undefined} onClick={() => navigate(id)}>
