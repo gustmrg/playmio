@@ -794,3 +794,52 @@ test("blocks discover endpoints without auth and blocks settings edits when allo
     await fx.cleanup()
   }
 })
+
+test("POST /api/media/prefetch warms transcoded tracks in the background and sets private cache headers", async () => {
+  let spawnCount = 0
+  let resolveDone!: () => void
+  const done = new Promise<void>((resolve) => { resolveDone = resolve })
+  const fakeTranscodedBytes = Buffer.from("ftypM4A-PREFETCHED-TRANSCODED-AUDIO")
+  const fakeSpawn: Spawn = (_cmd, args) => {
+    spawnCount++
+    const output = args[args.length - 1]!
+    const child = Object.assign(new EventEmitter(), {
+      stderr: new PassThrough(),
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill() { return true },
+    })
+    setImmediate(() => {
+      void fs.writeFile(output, fakeTranscodedBytes).then(() => {
+        child.exitCode = 0
+        child.emit("close", 0, null)
+        resolveDone()
+      })
+    })
+    return child as unknown as ChildProcess
+  }
+  const fx = await makeFixture({
+    transcoder: (dataDir) => new TranscodeCache({ cacheDir: path.join(dataDir, "transcode-cache"), spawn: fakeSpawn }),
+  })
+  try {
+    const res = await fetch(`${fx.baseUrl}/api/media/prefetch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: [fx.track.id, "invalid"], quality: "mobile" }),
+    })
+    assert.equal(res.status, 202)
+    assert.deepEqual(await res.json(), { queued: 1 })
+    await done
+
+    // Subsequent playback hits the warmed cache without spawning ffmpeg again.
+    const media = await fetch(`${fx.baseUrl}/media/track/${fx.track.id}?quality=mobile`, {
+      headers: { Range: "bytes=0-15" },
+    })
+    assert.equal(media.status, 206)
+    assert.equal(media.headers.get("x-playmio-transcode"), "transcoded")
+    assert.equal(media.headers.get("cache-control"), "private, max-age=3600")
+    assert.equal(spawnCount, 1)
+  } finally {
+    await fx.cleanup()
+  }
+})

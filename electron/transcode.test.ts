@@ -63,6 +63,8 @@ test("shouldBypassTranscode only bypasses iOS-native files already at or below t
 
 test("transcodeArgs emits faststart MP4/AAC flags and adds reconnect flags for URLs", () => {
   const localArgs = transcodeArgs("/music/a.flac", "/tmp/out.part", 128, false)
+  assert.ok(localArgs.includes("-aac_coder"))
+  assert.ok(localArgs.includes("fast"))
   assert.ok(localArgs.includes("-movflags"))
   assert.ok(localArgs.includes("+faststart"))
   assert.ok(localArgs.includes("128k"))
@@ -177,6 +179,56 @@ test("TranscodeCache stopAll kills active ffmpeg jobs", async () => {
     cache.stopAll()
     await assert.rejects(() => promise)
     assert.equal(spawned.signalCode, "SIGKILL")
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("TranscodeCache warmFile serializes background pre-warming and prioritizes front requests", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "playmio-transcode-warm-"))
+  try {
+    const cacheDir = path.join(root, "cache")
+    const files = ["a.flac", "b.flac", "c.flac"].map((name) => path.join(root, name))
+    for (const file of files) await fs.writeFile(file, Buffer.alloc(1024, 1))
+
+    const order: string[] = []
+    let active = 0
+    let maxActive = 0
+    const pending: (() => void)[] = []
+    const spawn: Spawn = (_cmd, args) => {
+      active++
+      maxActive = Math.max(maxActive, active)
+      const input = args[args.indexOf("-i") + 1]!
+      const output = args[args.length - 1]!
+      order.push(path.basename(input))
+      const child = new FakeFfmpeg(args)
+      pending.push(() => {
+        void fs.writeFile(output, Buffer.alloc(32, 7)).then(() => {
+          active--
+          child.exitCode = 0
+          child.emit("close", 0, null)
+        })
+      })
+      return child as unknown as ChildProcess
+    }
+
+    const cache = new TranscodeCache({ cacheDir, spawn })
+    cache.warmFile({ id: "1".repeat(64), filePath: files[0], duration: 180, quality: "mobile" })
+    cache.warmFile({ id: "2".repeat(64), filePath: files[1], duration: 180, quality: "mobile" })
+    // Front prefetch jumps ahead of b.flac while a.flac is still running.
+    cache.warmFile({ id: "3".repeat(64), filePath: files[2], duration: 180, quality: "mobile" }, { front: true })
+
+    // Drain all 3 sequential background jobs.
+    for (let step = 0; step < 3; step++) {
+      while (!pending.length) await new Promise((resolve) => setImmediate(resolve))
+      pending.shift()!()
+    }
+    // Await completion of the last queued job (joins in-flight or hits cache; must not respawn).
+    await cache.resolveFile({ id: "2".repeat(64), filePath: files[1], duration: 180, quality: "mobile" })
+    const stats = await cache.stats()
+    assert.equal(maxActive, 1)
+    assert.deepEqual(order, ["a.flac", "c.flac", "b.flac"])
+    assert.equal(stats.files, 3)
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }

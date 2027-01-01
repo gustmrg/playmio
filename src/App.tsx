@@ -14,9 +14,9 @@ import { QueueSheet } from "@/components/QueueSheet"
 import { YoutubeImportSheet } from "@/components/YoutubeImportSheet"
 import { PlaylistEditorSheet } from "@/components/PlaylistEditorSheet"
 import {
-  detectRemoteServer, getRemoteDiscoverStatus, getRemoteQuality, loadRemoteLibrary, logoutRemote, releaseRemoteTorrent,
-  saveRemoteDiscoverSettings, saveRemotePreferences, saveRemoteTorrentTrack, setRemoteQuality, stopRemoteTorrents,
-  subscribeRemoteEvents, testRemoteDiscover, type AppMode, type AuthStatus, type RemoteDiscoverStatus,
+  detectRemoteServer, getRemoteDiscoverStatus, getRemoteQuality, loadRemoteLibrary, logoutRemote, prefetchRemoteTracks,
+  releaseRemoteTorrent, saveRemoteDiscoverSettings, saveRemotePreferences, saveRemoteTorrentTrack, setRemoteQuality,
+  stopRemoteTorrents, subscribeRemoteEvents, testRemoteDiscover, type AppMode, type AuthStatus, type RemoteDiscoverStatus,
 } from "@/api"
 import { albumKey, applyTagEdit, audioAccept, audioExtensions, buildAlbums, emptyLibrary, errorMessage, filterTracks, folderName, normalize, type AudioQuality, type DiscoverSettings, type ImportResult, type Playlist, type TagEdit, type TorrentProgress, type TorrentSaved, type Track } from "@/library"
 import { pendingPatch, receiveDiscover, receiveLibrary, receiveMoves, receivePreferences, saveFailed, saveFinished, saveStarted } from "../shared/preferences"
@@ -228,6 +228,32 @@ export default function App() {
     for (const track of discoverTracks) map.set(track.id, track)
     return map
   }, [tracks, discoverTracks])
+
+  // Pre-warm the next tracks in the active queue so mobile track transitions
+  // hit the server transcode cache instead of blocking on ffmpeg.
+  useEffect(() => {
+    if (appMode !== "remote" || !auth.authenticated || remoteQuality === "original" || !selection.id) return
+    const index = queue.indexOf(selection.id)
+    if (index < 0) return
+    const upcoming: string[] = []
+    for (let offset = 1; offset <= 2 && offset < queue.length; offset++) {
+      const nextIndex = index + offset
+      const resolvedIndex = nextIndex < queue.length ? nextIndex : (mode === "repeat" ? nextIndex % queue.length : -1)
+      if (resolvedIndex < 0) break
+      const candidate = trackMap.get(queue[resolvedIndex])
+      if (candidate && candidate.source !== "torrent" && candidate.source !== "youtube" && !candidate.missing) {
+        upcoming.push(candidate.id)
+      }
+    }
+    if (upcoming.length) prefetchRemoteTracks(upcoming, remoteQuality)
+  }, [appMode, auth.authenticated, remoteQuality, selection.id, queue, mode, trackMap])
+
+  // Pre-warm track 1 when browsing an album on mobile so pressing Play starts immediately.
+  useEffect(() => {
+    if (appMode !== "remote" || !auth.authenticated || remoteQuality === "original" || !selectedAlbum) return
+    const first = selectedAlbum.trackIds.map((id) => trackMap.get(id)).find((t) => t && t.source !== "youtube" && t.source !== "torrent" && !t.missing)
+    if (first) prefetchRemoteTracks([first.id], remoteQuality)
+  }, [appMode, auth.authenticated, remoteQuality, selectedAlbum, trackMap])
   const likedIds = useMemo(() => new Set(liked), [liked])
   const selectedPlaylist = playlists.find((playlist) => playlist.id === playlistId)
   const selectedPlaylistPositions = useMemo(() => selectedPlaylist ? new Map(selectedPlaylist.trackIds.map((id, index) => [id, index])) : null, [selectedPlaylist])

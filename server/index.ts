@@ -93,12 +93,33 @@ async function main() {
   })
   playmioRef = playmio
 
+  const warmMobileTracks = (tracks: ReturnType<typeof library.snapshot>["tracks"], limit = 20) => {
+    if (!transcoder) return
+    const ordered = [...tracks]
+      .filter((track) => track.source !== "youtube" && !track.missing)
+      .sort((a, b) => (a.discNo ?? 1) - (b.discNo ?? 1) || (a.trackNo ?? 0) - (b.trackNo ?? 0) || a.path.localeCompare(b.path))
+    for (const track of ordered.slice(0, limit)) {
+      transcoder.warmFile({
+        id: track.id,
+        filePath: track.path,
+        size: track.size,
+        modifiedAt: track.modifiedAt,
+        duration: track.duration,
+        quality: "mobile",
+      })
+    }
+  }
+
   torrents.onProgress = (snapshot) => playmio.broadcast("torrent:progress", snapshot)
   torrents.onSaved = ({ name, paths, failed, cancelled }) => {
     const summary = { name, saved: paths.length, failed, cancelled }
     void playmio.enqueue(async () => {
       const result = paths.length ? await library.addFiles(paths) : null
-      if (result) playmio.broadcast("library:tracks", result.tracks)
+      if (result) {
+        playmio.broadcast("library:tracks", result.tracks)
+        const importedIds = new Set(result.imported)
+        warmMobileTracks(result.tracks.filter((track) => importedIds.has(track.id)), 50)
+      }
       playmio.broadcast("torrent:saved", { ...summary, result })
     }).catch((error: unknown) => {
       playmio.broadcast("torrent:saved", { ...summary, result: null, error: error instanceof Error ? error.message : String(error) })
@@ -109,6 +130,12 @@ async function main() {
   for (const dir of musicDirs) {
     await playmio.enqueue(() => library.addFolder(dir))
   }
+  // Pre-warm the most recently added local tracks in the background so mobile
+  // playback of FLAC/lossless albums starts immediately instead of waiting for ffmpeg.
+  warmMobileTracks(
+    [...library.snapshot().tracks].sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0)).slice(0, 20),
+    20,
+  )
 
   const watchers = new FolderWatchers({
     onChange: (_folder, scopes) => {

@@ -16,6 +16,7 @@ export type SubsonicMediaHandlers = {
   serveYouTube: (req: IncomingMessage, res: ServerResponse, id: string, quality: AudioQuality, headOnly: boolean) => Promise<void>
   serveLive: (req: IncomingMessage, res: ServerResponse, id: string, headOnly: boolean) => Promise<void>
   serveCover: (res: ServerResponse, name: string, headOnly: boolean) => Promise<void>
+  prefetchTrack?: (id: string, quality: AudioQuality) => void
 }
 
 export type SubsonicContext = {
@@ -753,6 +754,14 @@ export async function handleSubsonicRequest(
       if (track.isLive) await ctx.media.serveLive(req, res, id, headOnly)
       else await ctx.media.serveYouTube(req, res, id, quality, headOnly)
       return
+    }
+    if (quality !== "original" && !headOnly && ctx.media.prefetchTrack) {
+      const album = catalog.albumsMap.get(track.albumId)
+      if (album) {
+        const idx = album.songs.findIndex((song) => song.id === track.id)
+        const nextSong = idx >= 0 ? album.songs[idx + 1] : undefined
+        if (nextSong && nextSong.source !== "youtube") ctx.media.prefetchTrack(nextSong.id, quality)
+      }
     }
     await ctx.media.serveTrack(req, res, id, quality, headOnly)
     return

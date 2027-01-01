@@ -20,6 +20,7 @@ import { handleSubsonicRequest } from "./subsonic.ts"
 
 const MAX_LOGIN_BYTES = 16 * 1024
 const MAX_DISCOVER_BYTES = 64 * 1024
+const MAX_PREFETCH_IDS = 4
 const MAX_PREFERENCES_BYTES = 5 * 1024 * 1024
 
 const STATIC_TYPES: Record<string, string> = {
@@ -238,6 +239,7 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
           })
           const response = await fileAudioResponse(webReq, result.filePath, result.contentType)
           response.headers.set("X-Playmio-Transcode", result.transcoded ? "transcoded" : "bypassed")
+          if (result.transcoded) response.headers.set("Cache-Control", "private, max-age=3600")
           await sendWebResponse(res, response, headOnly)
           return
         } catch (error) {
@@ -338,6 +340,31 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
     await sendWebResponse(res, proxied, headOnly)
   }
 
+  const prefetchTracks = async (ids: readonly unknown[], quality: AudioQuality): Promise<number> => {
+    if (!transcoder || quality === "original") return 0
+    let queued = 0
+    const seen = new Set<string>()
+    for (const raw of ids) {
+      if (queued >= MAX_PREFETCH_IDS) break
+      if (typeof raw !== "string" || !/^[a-f0-9]{64}$/.test(raw) || seen.has(raw)) continue
+      seen.add(raw)
+      const meta = library.tracks.get(raw)
+      if (!meta || meta.source === "youtube" || meta.missing) continue
+      const filePath = await library.resolveTrack(raw).catch(() => null)
+      if (!filePath) continue
+      transcoder.warmFile({
+        id: raw,
+        filePath,
+        size: meta.size,
+        modifiedAt: meta.modifiedAt,
+        duration: meta.duration,
+        quality,
+      }, { front: true })
+      queued++
+    }
+    return queued
+  }
+
   const serveCover = async (res: ServerResponse, name: string, headOnly: boolean) => {
     const response = await coverResponse(new URL(`http://cover/${name}`), coversDir)
     await sendWebResponse(res, response, headOnly)
@@ -355,7 +382,7 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
         password,
         enqueue,
         onPreferencesSaved: preferencesSaved,
-        media: { serveTrack, serveYouTube, serveLive, serveCover },
+        media: { serveTrack, serveYouTube, serveLive, serveCover, prefetchTrack: (id, quality) => { void prefetchTracks([id], quality) } },
       })
       return
     }
@@ -558,6 +585,17 @@ export function createPlaymioServer(options: PlaymioServerOptions): PlaymioServe
         return update.revision
       })
       sendJson(res, 200, { revision })
+      return
+    }
+
+    if (pathname === "/api/media/prefetch" && method === "POST") {
+      const body = await readJsonBody(req, MAX_DISCOVER_BYTES)
+      const ids = body && typeof body === "object" && Array.isArray((body as { ids?: unknown }).ids)
+        ? (body as { ids: unknown[] }).ids
+        : []
+      const quality = parseAudioQuality(body && typeof body === "object" ? (body as { quality?: unknown }).quality : null)
+      const queued = await prefetchTracks(ids, quality)
+      sendJson(res, 202, { queued })
       return
     }
 

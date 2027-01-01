@@ -199,10 +199,12 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     if (!trackId) { setNowPlayingOpen(false); element.pause(); element.removeAttribute("src"); element.load(); return }
     let active = true
     const start = (src: string) => {
+      if (isRemoteStream) setBuffering(true)
       element.src = src
       element.load()
       void element.play().catch((error: DOMException) => {
         if (!active || error.name === "AbortError") return
+        setBuffering(false)
         if (isYouTube) failedStream.current = trackId
         onError(isYouTube ? `Não foi possível reproduzir o stream deste vídeo. Ele pode estar indisponível. ${YT_DLP_UPDATE_HINT}` : "Não foi possível reproduzir. Verifique se o arquivo existe e se o formato é compatível.")
       })
@@ -358,7 +360,7 @@ export function Player({ ref, onPlayingChange, track, request, liked, volume, mo
     setBufferedEnd(Number.isFinite(end) ? end : 0)
   }
 
-  const status = connecting ? "Conectando à transmissão…" : resolving ? "Buscando áudio…" : (isRemoteStream && buffering) ? "Reconectando…" : subtitle
+  const status = connecting ? "Conectando à transmissão…" : resolving ? "Buscando áudio…" : (isRemoteStream && buffering) ? (remoteRetries.current > 0 ? "Reconectando…" : "Carregando áudio…") : subtitle
   const seekTo = (time: number) => { if (audio.current) audio.current.currentTime = time; setProgress(time) }
 
   return <>
